@@ -284,6 +284,29 @@ fn normalized_image_payload_from_paths(paths: &[String]) -> Option<(Vec<u8>, usi
     None
 }
 
+fn prefer_screenshot_bitmap(source_app: &str, paths: &[String], has_image: bool) -> bool {
+    has_image
+        && source_app.eq_ignore_ascii_case("FSCapture.exe")
+        && matches!(paths, [path] if path_has_image_extension(path))
+}
+
+fn read_current_clipboard_image(sequence: u32) -> Option<ClipboardCaptureReadPayload> {
+    for read in [guarded_read_clipboard_image_rgba, guarded_read_windows_clipboard_bitmap_rgba] {
+        if !clipboard_sequence_is_current(sequence) {
+            return None;
+        }
+        if let Some((bytes, width, height)) = read() {
+            if !clipboard_sequence_is_current(sequence) {
+                return None;
+            }
+            if let Some((bytes, width, height)) = normalize_captured_image_rgba(bytes, width, height) {
+                return Some(ClipboardCaptureReadPayload::Image { bytes, width, height });
+            }
+        }
+    }
+    None
+}
+
 fn empty_clipboard_capture_result(sequence: u32, source_app: String) -> ClipboardCaptureReadResult {
     ClipboardCaptureReadResult {
         sequence,
@@ -355,6 +378,18 @@ fn read_clipboard_capture_result(
                 || clipboard_file_paths_should_yield_to_image(paths, pixpin_format, &snapshot)
         })
         .unwrap_or(false);
+    // A screenshot's accompanying file can be a lossy export of the bitmap.
+    let bitmap_first = file_paths.as_deref().is_some_and(|paths| {
+        prefer_screenshot_bitmap(&source_app, paths, snapshot.has_image)
+    });
+    if bitmap_first {
+        if let Some(payload) = read_current_clipboard_image(sequence) {
+            return ClipboardCaptureReadResult { sequence, source_app, payload };
+        }
+        if !clipboard_sequence_is_current(sequence) {
+            return empty_clipboard_capture_result(sequence, source_app);
+        }
+    }
     if file_paths_yield_to_image {
         if let Some(paths) = file_paths.as_ref() {
             if let Some((bytes, width, height)) = normalized_image_payload_from_paths(paths) {
@@ -437,42 +472,9 @@ fn read_clipboard_capture_result(
         }
     }
 
-    if snapshot.has_image && clipboard_sequence_is_current(sequence) {
-        if let Some((bytes, width, height)) = guarded_read_clipboard_image_rgba() {
-            if clipboard_sequence_is_current(sequence) {
-                if let Some((bytes, width, height)) =
-                    normalize_captured_image_rgba(bytes, width, height)
-                {
-                    return ClipboardCaptureReadResult {
-                        sequence,
-                        source_app,
-                        payload: ClipboardCaptureReadPayload::Image {
-                            bytes,
-                            width,
-                            height,
-                        },
-                    };
-                }
-            }
-        }
-        if clipboard_sequence_is_current(sequence) {
-            if let Some((bytes, width, height)) = guarded_read_windows_clipboard_bitmap_rgba() {
-                if clipboard_sequence_is_current(sequence) {
-                    if let Some((bytes, width, height)) =
-                        normalize_captured_image_rgba(bytes, width, height)
-                    {
-                        return ClipboardCaptureReadResult {
-                            sequence,
-                            source_app,
-                            payload: ClipboardCaptureReadPayload::Image {
-                                bytes,
-                                width,
-                                height,
-                            },
-                        };
-                    }
-                }
-            }
+    if snapshot.has_image && !bitmap_first {
+        if let Some(payload) = read_current_clipboard_image(sequence) {
+            return ClipboardCaptureReadResult { sequence, source_app, payload };
         }
     }
 
@@ -1392,6 +1394,17 @@ pub(super) unsafe fn capture_clipboard_guarded(hwnd: HWND) {
 #[cfg(test)]
 mod clipboard_helper_tests {
     use super::*;
+
+    #[test]
+    fn mixed_faststone_image_prefers_pixels_only_for_a_single_image_file() {
+        let jpg = vec!["capture.jpg".to_string()];
+        assert!(prefer_screenshot_bitmap("FSCapture.exe", &jpg, true));
+        assert!(!prefer_screenshot_bitmap("FSCapture.exe", &jpg, false));
+        assert!(!prefer_screenshot_bitmap("explorer.exe", &jpg, true));
+        assert!(!prefer_screenshot_bitmap("", &jpg, true));
+        assert!(!prefer_screenshot_bitmap("FSCapture.exe", &["a.jpg".into(), "b.jpg".into()], true));
+        assert!(!prefer_screenshot_bitmap("FSCapture.exe", &["document.txt".into()], true));
+    }
 
     #[test]
     fn programmatic_write_skips_its_own_payload_but_keeps_the_next_copy() {

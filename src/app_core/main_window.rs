@@ -96,7 +96,7 @@ impl ClipKindFilter {
 
 pub(crate) fn clip_kind_filter_options_for_tab(tab: usize) -> &'static [ClipKindFilter] {
     if tab == 1 {
-        &[ClipKindFilter::All, ClipKindFilter::Phrase]
+        &[ClipKindFilter::All, ClipKindFilter::Phrase, ClipKindFilter::Image]
     } else {
         &[
             ClipKindFilter::All,
@@ -394,7 +394,7 @@ pub(crate) fn main_row_menu_plan(input: MainRowMenuInput) -> MainRowMenuPlan {
 
     entries.push(MainRowMenuEntry::Separator);
     push_common_mutation_entries(&mut entries, input.grouping_enabled, input.has_unpinned);
-    if matches!(input.current_kind, ClipKind::Text | ClipKind::Phrase) {
+    if matches!(input.current_kind, ClipKind::Text | ClipKind::Phrase | ClipKind::Image) {
         let insert_at = entries
             .iter()
             .position(|entry| {
@@ -5273,6 +5273,19 @@ mod tests {
             ),
             "合并复制"
         );
+    }
+
+    #[test]
+    fn image_rows_offer_to_phrase_for_single_and_multiple_selection() {
+        let mut input = crate::app_core::NativeHostRowPopupMenuInput::demo().menu;
+        input.current_kind = ClipKind::Image;
+        for count in [1, 2] {
+            input.selected_count = count;
+            assert!(main_row_menu_plan(input).entries.contains(&MainRowMenuEntry::Action {
+                action: MainRowMenuAction::ToPhrase,
+                enabled: true,
+            }));
+        }
     }
 
     #[test]

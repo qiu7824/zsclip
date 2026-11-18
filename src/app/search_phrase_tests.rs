@@ -267,3 +267,47 @@ fn synthetic_search_benchmark() {
     }
     std::fs::write(dir.join("search-sql-benchmark.csv"), report.join("\n")).unwrap();
 }
+
+#[test]
+fn saved_image_phrases_survive_history_deletion_and_reopen() {
+    let pixels = [9, 20, 31, 0, 47, 62, 78, 125, 91, 103, 119, 255];
+    let file = write_image_bytes_to_output_path(&pixels, 3, 1).unwrap();
+    let db_path = file.with_extension("db");
+    let (first, second) = crate::db_runtime::with_test_db_path(&db_path, || {
+        with_db(|conn| {
+            conn.execute("INSERT INTO items(id,category,kind,preview,image_path,image_width,image_height)
+                          VALUES(1,0,'image','file',?1,3,1)", [file.to_str().unwrap()])?;
+            conn.execute("INSERT INTO items(id,category,kind,preview,image_data,image_width,image_height)
+                          VALUES(2,0,'image','blob',?1,1,3)", [pixels.as_slice()])?;
+            Ok(())
+        })?;
+        let mut items = db_load_items_page(&query("", 0), None, 5)?.0;
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|row| row.image_bytes.is_none()));
+        let stale = ClipItem { id: 9999, ..items[0].clone() };
+        items.push(stale);
+        assert!(db_add_selected_phrases(&items).is_err());
+        assert!(db_load_items_page(&query("", 1), None, 5)?.0.is_empty());
+        items.pop();
+        db_add_selected_phrases(&items)?;
+        db_delete_item(1)?;
+        db_delete_item(2)?;
+        let mut saved = db_load_items_page(&query("", 1), None, 5)?.0;
+        saved.sort_by_key(|item| item.preview.clone());
+        assert_eq!(saved.len(), 2);
+        assert!(saved.iter().all(|row| row.kind == ClipKind::Image && row.text.is_none()));
+        Ok((saved[0].id, saved[1].id))
+    }).unwrap();
+    crate::db_runtime::with_test_db_path(&db_path, || {
+        for (id, size) in [(first, (1, 3)), (second, (3, 1))] {
+            let saved = db_load_item_full(id).unwrap();
+            let (rgba, w, h) = ensure_item_image_bytes(&saved).unwrap();
+            assert_eq!((w, h), size);
+            assert_eq!(rgba, pixels);
+            db_delete_item(id)?;
+        }
+        Ok(())
+    }).unwrap();
+    assert!(!file.exists());
+    std::fs::remove_file(db_path).unwrap();
+}

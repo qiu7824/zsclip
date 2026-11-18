@@ -269,14 +269,17 @@ unsafe fn execute_row_current_item_action(
 }
 
 unsafe fn execute_row_data_action(hwnd: HWND, state: &mut AppState, action: MainRowMenuAction) {
-    let current = state.current_item_for_use();
+    let current = state.current_item_owned();
     let selected = if matches!(action, MainRowMenuAction::ToPhrase) {
-        state.selected_items_for_use()
+        state.selected_items_owned()
     } else {
         Vec::new()
     };
-    if action == MainRowMenuAction::ToPhrase && selected.len() <= 1 {
-        if let Some(item) = selected.first().or(current.as_ref()) {
+    let target = selected.first().or(current.as_ref());
+    if action == MainRowMenuAction::ToPhrase && selected.len() <= 1
+        && target.is_some_and(|item| item.kind != ClipKind::Image)
+    {
+        if let Some(item) = target.and_then(|item| state.resolve_item_for_use(item)) {
             let expected_generation = state.app_data_generation;
             let initial = item.text.as_deref().unwrap_or(&item.preview);
             let mut saved_id = None;
@@ -393,8 +396,11 @@ unsafe fn execute_row_data_plan_locked(
             items,
             refilter_current_tab,
         } => {
-            for item in &items {
-                let _ = db_add_phrase_from_item(item);
+            if db_add_selected_phrases(&items).is_err() {
+                show_native_dialog_message(hwnd, tr("常用短语", "Phrases"),
+                    tr("无法保存所选记录，请刷新列表后重试。", "Could not save the selected items. Refresh the list and retry."),
+                    NativeDialogLevel::Error);
+                return;
             }
             state.invalidate_tab_query(1, refilter_current_tab);
             if refilter_current_tab {

@@ -1278,34 +1278,35 @@ unsafe fn apply_ready_page_loads_locked(hwnd: HWND, state: &mut AppState) {
 }
 
 pub(super) fn db_load_item_full(id: i64) -> Option<ClipItem> {
-    with_db(|conn| {
-        conn.query_row(
-            "SELECT id, kind, preview, text_data, rich_text_html, COALESCE(source_app, '') as source_app, file_paths, image_data, image_width, image_height, pinned, group_id, image_path, \
-             COALESCE(created_at, '') as created_at, phrase_title \
-             FROM items WHERE (kind NOT IN ('text','phrase') OR (zsclip_is_protected(COALESCE(NULLIF(text_data, ''), preview, ''))=0 AND zsclip_is_protected_html(rich_text_html)=0 AND zsclip_is_protected(phrase_title)=0)) AND id=?",
-            params![id],
-            |row| {
-                Ok(row_to_clip_item(DbItem {
-                    id: row.get(0)?,
-                    kind: row.get(1)?,
-                    preview: row.get(2)?,
-                    text: row.get(3)?,
-                    rich_text_html: row.get(4)?,
-                    source_app: row.get(5)?,
-                    file_paths: row.get(6)?,
-                    image_bytes: row.get(7)?,
-                    image_path: row.get(12)?,
-                    image_width: row.get(8)?,
-                    image_height: row.get(9)?,
-                    pinned: row.get(10)?,
-                    group_id: row.get(11)?,
-                    created_at: row.get(13)?,
-                    phrase_title: row.get(14)?,
-                }))
-            },
-        )
-    })
-    .ok()
+    with_db(|conn| load_item_full(conn, id)).ok()
+}
+
+fn load_item_full(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<ClipItem> {
+    conn.query_row(
+        "SELECT id, kind, preview, text_data, rich_text_html, COALESCE(source_app, '') as source_app, file_paths, image_data, image_width, image_height, pinned, group_id, image_path, \
+         COALESCE(created_at, '') as created_at, phrase_title \
+         FROM items WHERE (kind NOT IN ('text','phrase') OR (zsclip_is_protected(COALESCE(NULLIF(text_data, ''), preview, ''))=0 AND zsclip_is_protected_html(rich_text_html)=0 AND zsclip_is_protected(phrase_title)=0)) AND id=?",
+        params![id],
+        |row| {
+            Ok(row_to_clip_item(DbItem {
+                id: row.get(0)?,
+                kind: row.get(1)?,
+                preview: row.get(2)?,
+                text: row.get(3)?,
+                rich_text_html: row.get(4)?,
+                source_app: row.get(5)?,
+                file_paths: row.get(6)?,
+                image_bytes: row.get(7)?,
+                image_path: row.get(12)?,
+                image_width: row.get(8)?,
+                image_height: row.get(9)?,
+                pinned: row.get(10)?,
+                group_id: row.get(11)?,
+                created_at: row.get(13)?,
+                phrase_title: row.get(14)?,
+            }))
+        },
+    )
 }
 
 pub(super) fn db_load_latest_item_with_signature(category: i64) -> Option<(ClipItem, String)> {
@@ -1995,19 +1996,43 @@ pub(super) fn db_save_phrase(item_id: i64, title: &str, body: &str) -> Result<()
     }).map_err(|_| "短语不存在、已受保护或保存失败，请重新打开后重试".to_string())
 }
 
+fn insert_text_phrase(conn: &rusqlite::Connection, item: &ClipItem) -> rusqlite::Result<i64> {
+    let title = crate::app_core::normalize_phrase_title(&item.phrase_title)
+        .map_err(|reason| rusqlite::Error::InvalidParameterName(reason.into()))?;
+    let body = item.text.as_deref().unwrap_or(&item.preview);
+    let html = item.rich_text_html.as_deref().and_then(crate::db_runtime::sanitize_rich_text_html);
+    let group = if item.kind == ClipKind::Phrase { item.group_id } else { 0 };
+    let inserted = conn.execute(
+        "INSERT INTO items(category,kind,preview,text_data,rich_text_html,phrase_title,source_app,pinned,group_id)
+         SELECT 1,'phrase',?1,?2,?3,?4,?5,?6,?7 WHERE NOT zsclip_is_protected(?4)
+           AND NOT zsclip_is_protected(COALESCE(NULLIF(?2,''),?1,''))",
+        params![item.preview, body, html, title, item.source_app, item.pinned, group],
+    )?;
+    Ok(if inserted == 0 { 0 } else { conn.last_insert_rowid() })
+}
+
 pub(super) fn db_add_phrase_from_item(item: &ClipItem) -> rusqlite::Result<i64> {
-    let mut clone = item.clone();
-    clone.id = 0;
-    clone.file_paths = None;
-    clone.image_bytes = None;
-    clone.image_width = 0;
-    clone.image_height = 0;
-    clone.kind = ClipKind::Phrase;
-    if item.kind != ClipKind::Phrase { clone.group_id = 0; }
-    if clone.text.is_none() {
-        clone.text = Some(clone.preview.clone());
-    }
-    db_insert_item(1, &clone, None)
+    with_db(|conn| match item.kind {
+        ClipKind::Image => crate::db_runtime::copy_image_to_phrases(conn, item.id),
+        _ => insert_text_phrase(conn, item),
+    })
+}
+
+pub(super) fn db_add_selected_phrases(items: &[ClipItem]) -> rusqlite::Result<()> {
+    with_db_mut(|conn| {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for item in items {
+            if item.kind == ClipKind::Image {
+                crate::db_runtime::copy_image_to_phrases(&tx, item.id)?;
+            } else {
+                let full = load_item_full(&tx, item.id)?;
+                if insert_text_phrase(&tx, &full)? == 0 {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
+            }
+        }
+        tx.commit()
+    })
 }
 
 pub(super) fn reload_state_from_db(state: &mut AppState) -> bool {

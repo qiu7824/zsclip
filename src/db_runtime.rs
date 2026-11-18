@@ -1430,11 +1430,30 @@ pub(crate) fn insert_native_clipboard_image(
     })
 }
 
+pub(crate) fn copy_image_to_phrases(conn: &Connection, item_id: i64) -> rusqlite::Result<i64> {
+    // Keep the stored pixels or the managed image reference. Image cleanup
+    // checks references from both history and phrases before removing a file.
+    let count = conn.execute(
+        "INSERT INTO items(category,kind,preview,source_app,image_data,image_path,image_width,image_height,pinned,group_id)
+         SELECT 1,'image',preview,source_app,image_data,image_path,image_width,image_height,pinned,
+                CASE WHEN category=1 THEN group_id ELSE 0 END
+         FROM items WHERE id=?1 AND kind='image'
+           AND (length(image_data)>0 OR COALESCE(image_path,'')<>'')",
+        [item_id],
+    )?;
+    if count == 0 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+    Ok(conn.last_insert_rowid())
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) fn insert_native_phrase_from_item(
     item: &crate::app_core::ClipItem,
     source_app: &str,
 ) -> rusqlite::Result<NativeClipboardInsertOutcome> {
+    if item.kind == crate::app_core::ClipKind::Image {
+        let id = with_db(|conn| copy_image_to_phrases(conn, item.id))?;
+        return Ok(NativeClipboardInsertOutcome { item_id: Some(id), inserted: true, reason: "inserted" });
+    }
     let text = item
         .text
         .as_deref()

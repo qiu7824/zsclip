@@ -3604,13 +3604,15 @@ mod appkit {
 
         fn perform_native_row_action(&self, action: NativeHostRowAction) {
             if self.ivars().search_pending.get() {return;}
-            if action==NativeHostRowAction::ToPhrase && self.ivars().content_preferences.get().phrase_titles_enabled {
+            let item_id = self.ivars().selected_item_id.get();
+            if action == NativeHostRowAction::ToPhrase && self.ivars().content_preferences.get().phrase_titles_enabled
+                && self.ivars().clip_items.borrow().iter().any(|row| row.id == item_id && row.kind != ClipKind::Image)
+            {
                 self.ivars().edit_save_as_phrase.set(true);
                 self.present_native_edit_window(false);
                 return;
             }
             if action==NativeHostRowAction::Edit {self.ivars().edit_save_as_phrase.set(false);}
-            let item_id = self.ivars().selected_item_id.get();
             let result = if action == NativeHostRowAction::Paste && self.ivars().plain_text_paste_mode.get() {
                 self.write_native_plain_text_item(item_id)
             } else if action == NativeHostRowAction::Paste && self.ivars().main_hotkey_target.get().is_some_and(|(_,generation)| generation != crate::db_runtime::current_app_data_generation()) {

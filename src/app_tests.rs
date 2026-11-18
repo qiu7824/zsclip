@@ -799,8 +799,7 @@ fn fragile_delayed_rendering_apps_are_skipped_before_data_reads() {
         "platform_clipboard::should_ignore_capture_by_snapshot(&snapshot)",
         "WindowsClipboardHost::read_file_paths()",
         "platform_clipboard::read_text_for_sequence(sequence)",
-        "guarded_read_clipboard_image_rgba()",
-        "guarded_read_windows_clipboard_bitmap_rgba()",
+        "read_current_clipboard_image(sequence)",
         "html_format_payload_from_snapshot",
         "url_format_payloads_from_snapshot",
     ] {
