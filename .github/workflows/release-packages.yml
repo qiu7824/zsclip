@@ -10,6 +10,10 @@ on:
         description: "Release version to build"
         required: false
         default: "1.0.14"
+      publish_existing_tag:
+        description: "Retry packaging an existing, unpublished tag using the workflow on main"
+        type: boolean
+        default: false
   push:
     tags:
       - "0.*"
@@ -24,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       release_version: ${{ steps.version.outputs.release_version }}
+      release_sha: ${{ steps.version.outputs.release_sha }}
       mac_short_version: ${{ steps.version.outputs.mac_short_version }}
       mac_bundle_version: ${{ steps.version.outputs.mac_bundle_version }}
       build_macos: ${{ steps.platforms.outputs.build_macos }}
@@ -51,6 +56,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
+          RETRY_PUBLISH: ${{ inputs.publish_existing_tag }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
@@ -97,6 +103,15 @@ jobs:
           mac_short_version="$version_major.$version_minor.$version_patch"
           mac_bundle_version="$mac_bundle_epoch.$version_patch.$version_revision"
 
+          release_sha="$GITHUB_SHA"
+          if [ "$EVENT_NAME" = workflow_dispatch ] && [ "$RETRY_PUBLISH" = true ]; then
+            test "$GITHUB_REF" = refs/heads/main
+            git fetch --no-tags --depth=1 origin "refs/tags/$release_version"
+            release_sha="$(git rev-parse 'FETCH_HEAD^{commit}')"
+            # A packaging retry cannot introduce any changes to tagged source.
+            git diff --exit-code "$release_sha" "$GITHUB_SHA" -- . ':(exclude).github/workflows/release-packages.yml'
+          fi
+          echo "release_sha=$release_sha" >> "$GITHUB_OUTPUT"
           echo "release_version=$release_version" >> "$GITHUB_OUTPUT"
           echo "mac_short_version=$mac_short_version" >> "$GITHUB_OUTPUT"
           echo "mac_bundle_version=$mac_bundle_version" >> "$GITHUB_OUTPUT"
@@ -111,6 +126,8 @@ jobs:
       RELEASE_VERSION: ${{ needs.prepare.outputs.release_version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.release_sha }}
       - name: Checkout zsui dependency
         shell: pwsh
         run: |
@@ -690,6 +707,8 @@ jobs:
             display_arch: Apple Silicon
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.release_sha }}
       - name: Checkout zsui dependency
         run: |
           revision="$(tr -d '\r\n' < zsui-revision.txt)"
@@ -787,7 +806,7 @@ jobs:
             -e "s/__MAC_BUNDLE_VERSION__/${MAC_BUNDLE_VERSION}/g" \
             dist/ZSClip.app/Contents/Info.plist
           plutil -lint dist/ZSClip.app/Contents/Info.plist
-          lipo -verify_arch ${{ matrix.asset_arch }} dist/ZSClip.app/Contents/MacOS/zsclip
+          lipo dist/ZSClip.app/Contents/MacOS/zsclip -verify_arch ${{ matrix.asset_arch }}
           test -s dist/ZSClip.app/Contents/Resources/AppIcon.icns
           codesign --force --sign - --identifier com.zsclip.app dist/ZSClip.app
           codesign --verify --deep --strict dist/ZSClip.app
@@ -833,6 +852,8 @@ jobs:
       RELEASE_VERSION: ${{ needs.prepare.outputs.release_version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.release_sha }}
       - name: Checkout zsui dependency
         run: |
           revision="$(tr -d '\r\n' < zsui-revision.txt)"
@@ -955,6 +976,8 @@ jobs:
       RELEASE_VERSION: ${{ needs.prepare.outputs.release_version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.release_sha }}
       - name: Verify bridge source compatibility
         run: |
           set -euo pipefail
@@ -1000,7 +1023,9 @@ jobs:
   publish:
     name: Publish GitHub release
     if: >-
-      ${{ always() && startsWith(github.ref, 'refs/tags/') && needs.prepare.result == 'success'
+      ${{ always() && (startsWith(github.ref, 'refs/tags/') ||
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_existing_tag))
+          && needs.prepare.result == 'success'
           && needs.windows.result == 'success' && needs['qq-ime'].result == 'success'
           && (needs.macos.result == 'success' || needs.macos.result == 'skipped')
           && (needs.linux.result == 'success' || needs.linux.result == 'skipped') }}
@@ -1019,6 +1044,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.release_sha }}
       - name: Download release packages
         uses: actions/download-artifact@v7
         with:
@@ -1028,7 +1055,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG_NAME: ${{ github.ref_name }}
+          TAG_NAME: ${{ needs.prepare.outputs.release_version }}
+          RELEASE_SHA: ${{ needs.prepare.outputs.release_sha }}
+          RETRY_PUBLISH: ${{ inputs.publish_existing_tag }}
           LANZOU_MIRRORS_JSON: ${{ vars.LANZOU_MIRRORS_JSON }}
         run: |
           set +e
@@ -1158,7 +1187,15 @@ jobs:
           set +e
 
           ls -lah release-assets
+          if [ "$RETRY_PUBLISH" = true ]; then
+            test "$(git rev-parse HEAD)" = "$RELEASE_SHA" || exit 1
+            test "$(gh api "repos/$GH_REPO/commits/$TAG_NAME" --jq .sha)" = "$RELEASE_SHA" || exit 1
+          fi
           if gh release view "$TAG_NAME" --repo "$GH_REPO" >/dev/null 2>&1; then
+            if [ "$RETRY_PUBLISH" = true ]; then
+              echo "::error::Refusing to overwrite an existing release from a packaging retry."
+              exit 1
+            fi
             gh release upload "$TAG_NAME" \
               "${release_asset_paths[@]}" \
               --repo "$GH_REPO" \
@@ -1172,7 +1209,7 @@ jobs:
             gh release create "$TAG_NAME" \
               "${release_asset_paths[@]}" \
               --repo "$GH_REPO" \
-              --target "$GITHUB_SHA" \
+              --verify-tag --target "$RELEASE_SHA" \
               --title "ZSClip $TAG_NAME" \
               --notes-file release-notes.md 2>&1 | tee release-upload.log
             status=${PIPESTATUS[0]}
