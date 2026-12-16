@@ -6530,6 +6530,23 @@ fn search_visibility_plan_describes_toggle_open_and_close() {
 }
 
 #[test]
+fn persistent_search_button_and_find_shortcut_focus_without_discarding_the_query() {
+    for quick_window in [false, true] {
+        let plan = main_search_visibility_plan(MainSearchVisibilityInput {
+            request: MainSearchVisibilityRequest::Toggle,
+            search_on: true,
+            search_text_empty: false,
+            persistent_search_box: true,
+            main_window_noactivate: quick_window,
+            quick_window,
+        });
+        assert_eq!(plan.action, MainSearchVisibilityAction::Open);
+        assert_eq!(plan.activate_window, quick_window);
+        assert!(plan.search_on && !plan.clear_search_text && !plan.refilter);
+    }
+}
+
+#[test]
 fn settings_control_roles_map_to_platform_neutral_commands() {
     assert_eq!(
         settings_command_id_for_role(SettingsControlRole::Save),

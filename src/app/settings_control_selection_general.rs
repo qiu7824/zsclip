@@ -42,9 +42,9 @@ pub(super) unsafe fn handle_settings_general_selection(
             }
         }
         IDC_SET_POSMODE => {
-            let items = ["跟随鼠标", "固定位置", "上次位置"];
-            if let Some(label) = items.get(index) {
-                settings_set_text(st.cb_pos, label);
+            if let Some(&mode) = ["mouse", "fixed", "last"].get(index) {
+                st.draft.show_pos_mode = mode.into();
+                settings_set_text(st.cb_pos, settings_dropdown_label_for_pos_mode(mode));
                 repaint_settings_control(st.cb_pos);
                 settings_sync_pos_fields_enabled(st);
             }

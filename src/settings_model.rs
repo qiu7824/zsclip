@@ -525,10 +525,10 @@ const GENERAL_FORM_SECTIONS: [SettingsFormCardSpec; 2] = [
 ];
 const GENERAL_TITLES: [&str; 2] = ["启动与托盘", "维护"];
 const APPEARANCE_FORM_SECTIONS: [SettingsFormCardSpec; 4] = [
-    // Windows draws a 92px list sample below the five rows.
-    SettingsFormCardSpec { rows: 5, extra_px: if cfg!(windows) { 100 } else { 116 } },
+    // The Windows preview follows the theme and card settings.
+    SettingsFormCardSpec { rows: if cfg!(windows) { 6 } else { 5 }, extra_px: if cfg!(windows) { 100 } else { 116 } },
     SettingsFormCardSpec { rows: if cfg!(windows) {8}else{7}, extra_px: 0 },
-    SettingsFormCardSpec { rows: 4, extra_px: 0 },
+    SettingsFormCardSpec { rows: if cfg!(windows) { 5 } else { 4 }, extra_px: 0 },
     SettingsFormCardSpec { rows: 3, extra_px: 0 },
 ];
 const APPEARANCE_TITLES: [&str; 4] = ["字号与卡片", "列表与预览", "窗口行为", "弹出位置"];

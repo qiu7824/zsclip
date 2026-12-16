@@ -1,5 +1,15 @@
 use super::prelude::*;
 
+impl AppSettings {
+    pub(crate) fn effective_dark_mode(&self) -> bool {
+        if self.follow_system_theme {
+            platform_appearance::system_is_dark_mode()
+        } else {
+            self.dark_mode_enabled
+        }
+    }
+}
+
 pub(super) unsafe fn refresh_settings_window_from_app(app: &mut AppState) {
     if !platform_window::exists(app.settings_hwnd) {
         return;
@@ -31,7 +41,7 @@ unsafe fn apply_loaded_settings_locked(hwnd: HWND, state: &mut AppState) {
     if categories_changed {state.reconcile_category();}
     refresh_window_pin(hwnd);
     refresh_search_font(state);
-    platform_appearance::set_dark_mode_enabled(state.settings.dark_mode_enabled);
+    platform_appearance::set_dark_mode_enabled(state.settings.effective_dark_mode());
     state.theme = Theme::default();
     refresh_search_theme_resources(state);
     WindowsMainWindowHost::new(Some(wnd_proc)).apply_main_window_appearance(hwnd);
@@ -83,7 +93,7 @@ unsafe fn refresh_window_state_locked(hwnd: HWND, reload_settings: bool) {
         if categories_changed {state.reconcile_category();}
         refresh_window_pin(hwnd);
         refresh_search_font(state);
-        platform_appearance::set_dark_mode_enabled(state.settings.dark_mode_enabled);
+        platform_appearance::set_dark_mode_enabled(state.settings.effective_dark_mode());
         state.theme = Theme::default();
         refresh_search_theme_resources(state);
         WindowsMainWindowHost::new(Some(wnd_proc)).apply_main_window_appearance(hwnd);

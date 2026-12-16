@@ -122,6 +122,14 @@ fn validate_asset(mut asset: InstallerAsset) -> Result<InstallerAsset, String> {
     Ok(asset)
 }
 
+fn windows_installer_name(version: &str, no_lan: bool) -> String {
+    format!(
+        "zsclip-v{}-setup{}.exe",
+        version.trim_start_matches(['v', 'V']),
+        if no_lan { "-no-lan" } else { "" }
+    )
+}
+
 pub(crate) fn parse_release(
     body: &[u8],
     custom: bool,
@@ -177,11 +185,7 @@ pub(crate) fn parse_release(
             })
             .transpose()?
     } else {
-        let name = format!(
-            "zsclip-v{}-setup{}.exe",
-            version.trim_start_matches(['v', 'V']),
-            if no_lan { "-no-lan" } else { "" }
-        );
+        let name = windows_installer_name(&version, no_lan);
         json.get("assets")
             .and_then(|v| v.as_array())
             .and_then(|assets| {
@@ -211,6 +215,39 @@ pub(crate) fn parse_release(
         notes,
         installer,
     })
+}
+
+/// The built-in folder carries the same manifest as the GitHub release.
+/// Only the official folder and its exact, edition-matched fallback are used.
+pub(crate) fn lanzou_release(
+    body: &[u8],
+    no_lan: bool,
+    repository: &str,
+) -> Result<ReleaseInfo, String> {
+    let mut release = parse_release(body, true, no_lan)?;
+    let version = &release.version;
+    let repository = repository.trim_end_matches('/');
+    if !version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        || release.page_url != format!("{repository}/releases/tag/{version}")
+    {
+        return Err("蓝奏清单与官方发布版本不一致。".into());
+    }
+    let asset = release
+        .installer
+        .as_mut()
+        .ok_or("蓝奏清单缺少当前版本类型的安装包。")?;
+    let name = windows_installer_name(version, no_lan);
+    let canonical = format!("{repository}/releases/download/{version}/{name}");
+    let folder = crate::lanzou_update::DEFAULT_SHARE_URL;
+    if asset.file_name.as_deref() != Some(name.as_str())
+        || (asset.url != canonical && asset.url != folder)
+        || asset.mirror_url.as_deref().is_some_and(|url| url != folder)
+    {
+        return Err("蓝奏清单中的安装包与当前版本或下载目录不匹配。".into());
+    }
+    asset.url = canonical;
+    asset.mirror_url = Some(folder.into());
+    Ok(release)
 }
 
 fn github_asset<'a>(
@@ -333,11 +370,7 @@ pub(crate) fn github_release(
     if release.page_url != format!("{}/releases/tag/{tag}", repository.trim_end_matches('/')) {
         return Err("版本页面不属于当前官方发布。".into());
     }
-    let name = format!(
-        "zsclip-v{}-setup{}.exe",
-        tag.trim_start_matches(['v', 'V']),
-        if no_lan { "-no-lan" } else { "" }
-    );
+    let name = windows_installer_name(tag, no_lan);
     let Some(asset) = github_asset(&json, &name)? else {
         return Ok(release);
     };
@@ -368,12 +401,14 @@ pub(crate) fn github_release(
         release.installer = None;
         return Ok(release);
     };
-    let mirror_url = if let Some(mirrors) = github_asset(&json, "mirrors.json")? {
-        let url = canonical_asset_url(mirrors, repository, tag, "mirrors.json")?;
-        mirror(&fetch(url, false)?, tag, &name)?
-    } else {
-        None
-    };
+    // A missing or invalid optional mirror must not block a verified GitHub
+    // release. Never use a mirror unless its metadata passed every check.
+    let mirror_url = github_asset(&json, "mirrors.json")
+        .ok()
+        .flatten()
+        .and_then(|asset| canonical_asset_url(asset, repository, tag, "mirrors.json").ok())
+        .and_then(|url| fetch(url, false).ok())
+        .and_then(|body| mirror(&body, tag, &name).ok().flatten());
     release.installer = Some(validate_asset(InstallerAsset {
         url: url.into(),
         sha256,
@@ -467,6 +502,30 @@ mod tests {
             assert!(requests[0].ends_with("SHA256SUMS.txt"));
             assert!(requests[1].ends_with("mirrors.json"));
         }
+    }
+
+    #[test]
+    fn unavailable_optional_mirror_keeps_the_verified_github_download() {
+        let body = official("1.0.7", false).to_string();
+        let release = github_release(
+            body.as_bytes(),
+            false,
+            "https://github.com/qiu7824/zsclip",
+            &mut |url, _| {
+                if url.ends_with("SHA256SUMS.txt") {
+                    Ok(format!("{}  zsclip-v1.0.7-setup.exe", "ab".repeat(32)).into_bytes())
+                } else {
+                    Err("mirror metadata offline".into())
+                }
+            },
+        )
+        .unwrap();
+        let asset = release.installer.unwrap();
+        assert!(asset.mirror_url.is_none());
+        assert_eq!(asset.sha256, "ab".repeat(32));
+        assert!(asset
+            .url
+            .starts_with("https://github.com/qiu7824/zsclip/releases/download/"));
     }
 
     #[test]

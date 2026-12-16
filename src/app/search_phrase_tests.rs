@@ -4,6 +4,36 @@ fn query(text: &str, category: i64) -> ItemsQuery {
     ItemsQuery { manual_tab_id: None, category, group_id: 0, search_text: text.into(), kind_filter: ClipKindFilter::All, near_query: None }
 }
 
+#[test]
+fn release_1014_manual_phrase_creation_reorder_and_keyset_paging_preserve_identity() {
+    crate::db_runtime::with_test_protected_texts(&["private"], || crate::db_runtime::with_test_db(|| {
+        let group = db_create_named_group(1, "工作", &[])?;
+        assert!(db_create_phrase(group.id, "x", "   ").is_err());
+        assert!(db_create_phrase(group.id, "private", "public").is_err());
+        assert!(db_create_phrase(group.id, "title", "private").is_err());
+        assert!(db_create_phrase(999999, "", "missing group").is_err());
+        let a = db_create_phrase(group.id, "甲", "body A").unwrap();
+        let b = db_create_phrase(group.id, "乙", "body B").unwrap();
+        let c = db_create_phrase(group.id, "丙", "body C").unwrap();
+        let other = db_create_phrase(0, "其他", "other").unwrap();
+        db_move_phrase(&[c,b,a], true, group.id, false)?;
+        let mut filter = query("", 1);
+        filter.group_id = group.id;
+        let (first, cursor, more) = db_load_items_page(&filter, None, 2)?;
+        assert!(more);
+        assert_eq!(first.iter().map(|i|i.id).collect::<Vec<_>>(), [b,a]);
+        assert_eq!(db_load_items_page(&filter, cursor, 2)?.0[0].id, c);
+        assert_eq!(db_load_item_full(a).unwrap().text.as_deref(), Some("body A"));
+        assert!(db_move_phrase(&[c,b,a], true, group.id, false).is_err());
+        assert!(db_move_phrase(&[other,b], false, group.id, false).is_err());
+        db_move_phrase(&[b,a,c], false, group.id, false)?;
+        assert_eq!(db_load_items_page(&filter, None, 3)?.0.iter().map(|i| i.id).collect::<Vec<_>>(), [c,b,a]);
+        db_update_item_pinned(c, true)?;
+        assert!(db_move_phrase(&[c,b], true, group.id, false).is_err());
+        Ok(())
+    })).unwrap();
+}
+
 fn insert(text: &str, title: &str, category: i64) -> rusqlite::Result<i64> {
     with_db(|conn| {
         conn.execute("INSERT INTO items(category,kind,preview,text_data,phrase_title,source_app,created_at) VALUES(?1,?2,?3,?3,?4,'SyntheticEditor','2026-10-05 12:00:00')",
@@ -82,6 +112,93 @@ fn search_literals_unicode_filters_and_keyset_pages_are_complete() {
         assert!(db_load_items_page(&query("没有这样的内容", 0), None, 200)?.0.is_empty());
         let local_date: String = with_db(|conn| conn.query_row("SELECT date(created_at,'localtime') FROM items WHERE id=?", [literal], |row| row.get(0)))?;
         assert_eq!(db_load_items_page(&query(&format!("日期:{local_date} 中文"), 0), None, 200)?.0.len(), 2);
+        Ok(())
+    })).unwrap();
+}
+
+#[test]
+fn search_keeps_apostrophes_and_quoted_phrases_in_both_query_paths() {
+    crate::db_runtime::with_test_protected_texts(&[], || crate::db_runtime::with_test_db(|| {
+        let id = insert("O'Reilly 中文 项目", "", 0)?;
+        insert("OReilly 中文 旧 项目", "", 0)?;
+        for term in ["O'Reilly", "O'Reilly 中文", "\"中文 项目\"", "应用:SyntheticEditor O'Reilly"] {
+            let rows = db_load_items_page(&query(term, 0), None, 20)?.0;
+            assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [id], "{term}");
+            let native = crate::db_runtime::native_clip_list_items_for_query(
+                0, 0, ClipKindFilter::All, term, 20,
+            )?;
+            assert_eq!(native.iter().map(|row| row.id).collect::<Vec<_>>(), [id], "{term}");
+        }
+        Ok(())
+    })).unwrap();
+}
+
+#[test]
+fn search_plain_numbers_and_separators_do_not_match_every_timestamp() {
+    crate::db_runtime::with_test_protected_texts(&[], || crate::db_runtime::with_test_db(|| {
+        let id = insert("合同 10-05 12:00", "", 0)?;
+        insert("无关记录", "", 0)?;
+        for term in ["10", "-", ":"] {
+            let rows = db_load_items_page(&query(term, 0), None, 20)?.0;
+            assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [id], "{term}");
+            let native = crate::db_runtime::native_clip_list_items_for_query(
+                0, 0, ClipKindFilter::All, term, 20,
+            )?;
+            assert_eq!(native.iter().map(|row| row.id).collect::<Vec<_>>(), [id], "{term}");
+        }
+        let date: String = with_db(|db| db.query_row(
+            "SELECT strftime('%m-%d', created_at, 'localtime') FROM items LIMIT 1", [], |row| row.get(0),
+        ))?;
+        assert_eq!(db_load_items_page(&query(&date, 0), None, 20)?.0.len(), 2);
+        Ok(())
+    })).unwrap();
+}
+
+#[test]
+fn search_first_page_and_continuations_cover_all_matches_in_order() {
+    crate::db_runtime::with_test_protected_texts(&[], || crate::db_runtime::with_test_db(|| {
+        let mut ids = Vec::new();
+        for i in 0..275 {
+            ids.push(insert(&format!("Project 项目 {i}"), "", 0)?);
+        }
+        ids.reverse();
+        let mut task = ItemsPageLoadTask {
+            hwnd: 0, tab: 0, request_seq: 1, app_data_generation: 0,
+            query: query("PROJECT 项目", 0), cursor: None, reset: true,
+        };
+        let mut actual = Vec::new();
+        for expected in [64, 200, 11] {
+            let (items, cursor, more) = db_load_items_page(&task.query, task.cursor, task.page_size())?;
+            assert_eq!(items.len(), expected);
+            actual.extend(items.into_iter().map(|item| item.id));
+            assert_eq!(more, actual.len() < ids.len());
+            task.cursor = cursor;
+            task.reset = false;
+        }
+        assert_eq!(actual, ids);
+        Ok(())
+    })).unwrap();
+}
+
+#[test]
+fn nearby_search_merges_overlapping_hits_and_respects_page_boundaries() {
+    crate::db_runtime::with_test_protected_texts(&[], || crate::db_runtime::with_test_db(|| {
+        let mut ids = Vec::new();
+        for i in 0..12 {
+            ids.push(insert(if matches!(i, 4 | 6) { "Target" } else { "row" }, "", 0)?);
+        }
+        let expected = ids[1..=9].iter().rev().copied().collect::<Vec<_>>();
+        let term = "附近:target";
+        let (first, cursor, more) = db_load_items_page(&query(term, 0), None, 5)?;
+        assert!(more);
+        let (last, _, more) = db_load_items_page(&query(term, 0), cursor, 5)?;
+        assert!(!more);
+        let actual = first.into_iter().chain(last).map(|row| row.id).collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+        let native = crate::db_runtime::native_clip_list_items_for_query(
+            0, 0, ClipKindFilter::All, term, 20,
+        )?;
+        assert_eq!(native.iter().map(|row| row.id).collect::<Vec<_>>(), expected);
         Ok(())
     })).unwrap();
 }

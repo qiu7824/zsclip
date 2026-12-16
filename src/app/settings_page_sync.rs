@@ -161,12 +161,11 @@ pub(super) unsafe fn settings_sync_page_state(st: &mut SettingsWndState, page: u
 }
 
 pub(super) unsafe fn settings_sync_pos_fields_enabled(st: &SettingsWndState) {
-    let edge_hide = st.draft.edge_auto_hide;
     let mode = settings_dropdown_pos_mode_from_label(&settings_host_text(st.cb_pos));
-    let is_follow = !edge_hide && mode == "mouse";
-    let is_fixed = !edge_hide && mode == "fixed";
+    let is_follow = mode == "mouse";
+    let is_fixed = mode == "fixed";
     if !st.cb_pos.is_null() {
-        settings_host_set_enabled(st.cb_pos, !edge_hide);
+        settings_host_set_enabled(st.cb_pos, true);
     }
     if !st.ed_dx.is_null() {
         settings_host_set_enabled(st.ed_dx, is_follow);

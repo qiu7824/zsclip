@@ -497,6 +497,14 @@ impl AppState {
         layout = layout.with_pin_button(window_pin_visible(self));
         let search_right = layout.title_button_rect("search").left - 4;
         layout.search_w = (search_right - layout.search_left).max(30);
+        if self.search_on && self.settings.persistent_search_box {
+            layout = layout.with_bottom_search();
+        }
+        if self.tab_index == 1 && self.active_manual_tab_id().is_none() {
+            let bar_height = layout.seg_h + layout.list_pad;
+            layout.list_y += bar_height;
+            layout.list_h = (layout.list_h - bar_height).max(1);
+        }
         let scale = layout.row_h;
         let key = (self.tab_index, self.active_items().len(), self.ui_dpi,
             self.settings.image_row_height, self.settings.text_row_height, self.settings.file_row_height,

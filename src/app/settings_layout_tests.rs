@@ -692,6 +692,71 @@ fn panel_state(role: WindowRole) -> AppState {
 }
 
 #[test]
+fn release_1014_minimize_discards_pending_scroll_and_restore_reuses_controls() {
+    unsafe {
+        let surface = HiddenSettingsSurface::new();
+        let hwnd = surface.0;
+        let state = &mut *(platform_window::user_data(hwnd) as *mut SettingsWndState);
+        settings_show_page(hwnd, state, SettingsPage::Appearance.index());
+        let size = UiSize { width: 980, height: 680 };
+        state.previous_client_size = Some(size);
+        state.ui_dpi = settings_window_layout_dpi(hwnd).max(96);
+        state.pending_scroll_delta = 150;
+        state.scroll_frame_posted = true;
+        let edit = state.ed_dx;
+        assert!(!edit.is_null());
+        handle_settings_window_size(hwnd, UiSize { width: 0, height: 0 }, true);
+        assert!(!state.scroll_frame_posted && state.pending_scroll_delta == 0);
+        handle_settings_window_size(hwnd, size, false);
+        assert_eq!(state.ed_dx, edit);
+        assert!(!state.restoring_from_minimize);
+        state.draft.edge_auto_hide = true;
+        settings_set_text(state.cb_pos, settings_dropdown_label_for_pos_mode("mouse"));
+        settings_sync_pos_fields_enabled(state);
+        assert!(platform_window::is_enabled_by_style(state.cb_pos));
+        assert!(platform_window::is_enabled_by_style(state.ed_dx));
+        assert!(!platform_window::is_enabled_by_style(state.ed_fx));
+    }
+}
+
+#[test]
+fn release_1014_bottom_search_and_phrase_controls_reserve_list_space() {
+    let mut state = panel_state(WindowRole::Main);
+    state.settings = AppSettings::default();
+    for dpi in [96, 120, 144, 192] {
+        state.ui_dpi = dpi;
+        state.tab_index = 0;
+        state.search_on = false;
+        let original = state.layout();
+        state.settings.persistent_search_box = true;
+        state.search_on = true;
+        state.tab_index = 1;
+        let layout = state.layout();
+        let search = layout.search_host_plan(true);
+        assert!(layout.list_y > original.list_y);
+        assert!(layout.list_y + layout.list_h < search.outer_rect.top);
+        assert_eq!(search.outer_rect.bottom, original.list_y + original.list_h);
+        assert_eq!(search.outer_rect.width(), original.list_w);
+        assert!(search.input_rect.width() > 0);
+    }
+}
+
+#[test]
+fn release_1014_theme_and_direct_search_controls_roundtrip_and_preserve_legacy_behavior() {
+    let mut settings = AppSettings::default();
+    assert!(!settings.direct_search && !settings.follow_system_theme);
+    settings.follow_system_theme = true;
+    settings.direct_search = true;
+    let restored: AppSettings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+    assert!(restored.direct_search && restored.follow_system_theme);
+    assert_eq!(restored.effective_dark_mode(), platform_appearance::system_is_dark_mode());
+    for id in [crate::win_system_params::IDC_SET_DIRECT_SEARCH, crate::win_system_params::IDC_SET_FOLLOW_THEME] {
+        assert!(settings_command_for_control(id).is_some());
+        assert!(settings_owner_draw_is_toggle(id));
+    }
+}
+
+#[test]
 fn paste_hide_respects_the_current_pin_on_both_panels() {
     for role in [WindowRole::Main, WindowRole::Quick] {
         let mut state = panel_state(role);

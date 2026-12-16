@@ -47,11 +47,15 @@ pub(super) unsafe fn handle_settings_dpi_changed(hwnd: HWND, lparam: LPARAM, dpi
 
 pub(super) unsafe fn handle_settings_window_size(
     hwnd: HWND,
-    _size: UiSize,
+    size: UiSize,
     minimized: bool,
 ) -> LRESULT {
     let st_ptr = platform_window::user_data(hwnd) as *mut SettingsWndState;
     if !st_ptr.is_null() && minimized {
+        (*st_ptr).restoring_from_minimize = true;
+        cancel_settings_scroll_frame(hwnd, &mut *st_ptr);
+        cancel_settings_scroll_drag(hwnd, &mut *st_ptr);
+        close_settings_dropdown_popup(&mut *st_ptr);
         let parent=(*st_ptr).parent_hwnd;
         let app=get_state_ptr(parent);
         if !app.is_null() {schedule_hidden_reclaim_after_activity(parent,&mut *app);}
@@ -59,6 +63,14 @@ pub(super) unsafe fn handle_settings_window_size(
     if !st_ptr.is_null() && !minimized {
         let st = &mut *st_ptr;
         if st.suppress_size_refresh || st.dpi_comp.is_applying() {
+            return 0;
+        }
+        let restored = std::mem::take(&mut st.restoring_from_minimize);
+        let same_size = st.previous_client_size.replace(size) == Some(size);
+        if restored && same_size && settings_window_layout_dpi(hwnd).max(96) == st.ui_dpi {
+            // A restore is not a resize. Reuse the viewport, fonts and edit
+            // controls instead of destroying and recreating every built page.
+            platform_gdi::redraw_window(hwnd, null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN);
             return 0;
         }
         if !platform_dpi::is_per_monitor_aware() && !st.dpi_comp.is_applying() {

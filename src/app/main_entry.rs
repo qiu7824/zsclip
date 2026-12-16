@@ -32,7 +32,7 @@ pub(crate) fn run() -> AppResult<()> {
     }
     let _ = crate::cloud_sync::cleanup_cloud_sync_temp_files();
     let boot_settings = load_settings();
-    platform_appearance::set_dark_mode_enabled(boot_settings.dark_mode_enabled);
+    platform_appearance::set_dark_mode_enabled(boot_settings.effective_dark_mode());
     unsafe {
         platform_dpi::init_process_awareness();
         // 进程级深色模式初始化：让系统菜单、滚动条、控件跟随主题
@@ -77,6 +77,12 @@ pub(crate) fn run() -> AppResult<()> {
             if msg.message == WM_KEYDOWN && hotkey::is_escape_vk(msg.wParam as u32) {
                 let root = platform_window::root_ancestor(msg.hwnd);
                 if root != msg.hwnd && window_host_hwnds().contains(&root) {
+                    let ptr = get_state_ptr(root);
+                    if !ptr.is_null() && (*ptr).search_composing && (*ptr).search_hwnd == msg.hwnd {
+                        platform_window::translate_message(&msg);
+                        platform_window::dispatch_message(&msg);
+                        continue;
+                    }
                     platform_window::send_message(root, WM_KEYDOWN, msg.wParam, msg.lParam);
                     continue;
                 }
@@ -203,8 +209,13 @@ pub(super) unsafe extern "system" fn wnd_proc(
                     WindowsMainWindowHost::new(Some(wnd_proc))
                         .set_main_window_activation_policy(hwnd, true);
                     let ptr = get_state_ptr(hwnd);
-                    if !ptr.is_null() {
-                        clear_hotkey_passthrough_state(&mut *ptr);
+                    if let Some(state) = ptr.as_mut() {
+                        let layout = state.layout();
+                        let entering_search = (state.search_on && layout.search_rect().contains(cursor.x, cursor.y))
+                            || layout.title_button_rect("search").contains(cursor.x, cursor.y);
+                        if !entering_search {
+                            clear_hotkey_passthrough_state(state);
+                        }
                     }
                 }
             }
@@ -424,11 +435,20 @@ pub(super) unsafe fn stop_search_debounce_timer(hwnd: HWND, state: &mut AppState
 pub(super) unsafe fn apply_search_filter(hwnd: HWND, state: &mut AppState) {
     let plan = state.list.search_filter_apply_plan();
     state.list.apply_search_filter_plan(plan);
-    state.refilter();
-    repaint_main_window(hwnd, true);
+    // A new first page will rebuild layout and repaint when it arrives.
+    // Rebuilding the previous list here would only flash obsolete results.
+    state.ensure_tab_query_loaded(state.tab_index);
+    if !state.active_load_state().loading {
+        state.list.apply_visible_len(state.active_items().len());
+        repaint_main_window(hwnd, false);
+    }
 }
 
 pub(super) unsafe fn cancel_main_scroll_drag(hwnd: HWND, state: &mut AppState) {
+    if state.phrase_drag.take().is_some() {
+        state.down_row = -1;
+        repaint_main_window(hwnd, false);
+    }
     if state.scroll_dragging {
         state.scroll_dragging = false;
         release_main_pointer(hwnd);

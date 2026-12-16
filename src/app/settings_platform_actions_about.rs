@@ -19,8 +19,8 @@ fn source_editor_content(
     result: Result<crate::update_feed::UpdateSource, String>,
 ) -> (crate::update_feed::UpdateSource, String) {
     let instructions = tr(
-        "留空使用官方发布及蓝奏镜像；也可填写可信的 HTTPS 版本清单或含清单的蓝奏分享链接。",
-        "Leave blank for official releases and Lanzou mirrors, or enter a trusted HTTPS manifest or Lanzou share containing a manifest.",
+        "留空时优先从蓝奏检查和下载更新，失败后尝试 GitHub。也可填写可信的 HTTPS 清单地址或蓝奏分享链接。",
+        "Leave blank to check and download from Lanzou first, with GitHub as fallback. You can also enter a trusted HTTPS manifest or Lanzou share.",
     );
     match result {
         Ok(source) => (source, instructions.into()),

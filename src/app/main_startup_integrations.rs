@@ -64,6 +64,12 @@ pub(super) unsafe fn retry_startup_integrations(hwnd: HWND, state: &mut AppState
     {
         platform_window::show_no_activate(hwnd);
     }
+    // Explorer and other startup applications can hold Win+V for longer than
+    // the initial 30 seconds. Keep a slow retry while the binding is enabled.
+    if state.settings.hotkey_enabled && !state.hotkey_registered {
+        state.startup_recovery_ticks = 1;
+        timer::start(hwnd, ID_TIMER_STARTUP_RECOVERY, 15_000);
+    }
 }
 
 fn startup_integrations_need_retry(state: &AppState) -> bool {

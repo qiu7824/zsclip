@@ -7,8 +7,8 @@ pub(super) unsafe fn settings_refresh_windows_after_commit(
     baseline: &SettingsAppEffectBaseline,
 ) {
     refresh_window_pin(st.parent_hwnd);
-    if baseline.dark_mode_enabled != app.settings.dark_mode_enabled {
-        platform_appearance::set_dark_mode_enabled(app.settings.dark_mode_enabled);
+    if baseline.dark_mode_enabled != app.settings.effective_dark_mode() {
+        platform_appearance::set_dark_mode_enabled(app.settings.effective_dark_mode());
         platform_appearance::init_dark_mode_for_process();
         super::notes_window::refresh_appearance();
         app.theme = Theme::default();
@@ -35,5 +35,6 @@ pub(super) unsafe fn settings_refresh_windows_after_commit(
     }
     layout_children(st.parent_hwnd);
     sync_peer_windows_from_settings(st.parent_hwnd);
+    settings_invalidate_page_ctrls(app.settings_hwnd, st, st.cur_page);
     platform_gdi::invalidate_rect(st.parent_hwnd, null(), 1);
 }

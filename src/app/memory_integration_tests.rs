@@ -10,10 +10,132 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         windows_sys::Win32::UI::WindowsAndMessaging::EndMenu();
         return 0;
     }
-    if matches!(msg, WM_TIMER | WM_IMAGE_THUMB_READY | WM_IMAGE_PASTE_READY | WM_VV_SHOW | WM_VV_HIDE) {
+    if matches!(msg, WM_TIMER | WM_COMMAND | WM_ITEMS_PAGE_READY | WM_IMAGE_THUMB_READY
+        | WM_IMAGE_PASTE_READY | WM_VV_SHOW | WM_VV_HIDE)
+    {
         return super::main_entry::wnd_proc(hwnd, msg, wp, lp);
     }
     platform_window::default_window_proc(hwnd, msg, wp, lp)
+}
+
+#[test]
+#[ignore = "Runs the native edit and asynchronous worker in a fresh, isolated test profile"]
+fn search_input_burst_preserves_the_list_until_the_latest_page_arrives() {
+    unsafe fn wait_for_search(hwnd: HWND) -> Duration {
+        let start = Instant::now();
+        while (*get_state_ptr(hwnd)).search_results_pending() {
+            assert!(start.elapsed() < Duration::from_secs(5), "search did not complete");
+            pump_for(Duration::from_millis(5));
+        }
+        start.elapsed()
+    }
+
+    let root = std::path::PathBuf::from(std::env::var_os("ZSCLIP_TEST_TEMP_ROOT").unwrap());
+    let profile = std::path::PathBuf::from(std::env::var_os("ZSCLIP_DATA_DIR").unwrap());
+    assert!(profile.is_absolute() && profile.starts_with(&root) && !profile.exists());
+    assert_eq!(crate::app::data_dir(), profile);
+    with_db(|db| db.execute_batch(
+        "INSERT INTO items(category,kind,preview,text_data) VALUES
+         (0,'text','项目合同','项目合同'),(0,'text','其他资料','其他资料');"
+    )).unwrap();
+
+    unsafe {
+        let mut fixture = Fixture::new();
+        for state in [&mut *fixture.main_state, &mut *fixture._quick_state] {
+            let hwnd = state.hwnd;
+            let (w, h) = (360, 520);
+            platform_window::set_pos(hwnd, null_mut(), -16000, -16000, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+            state.tab_index = 0;
+            state.search_on = true;
+            state.ui_dpi = 96;
+            state.records = vec![cached_item()];
+            state.list.apply_visible_len(1);
+            let layout = state.layout();
+            let request = WindowsMainSearchControlHost::search_control_request_from_native_spec(
+                hwnd, IDC_SEARCH as i64, layout.search_host_plan(true).input_rect, true,
+            );
+            let mut host = WindowsMainSearchControlHost::new();
+            let NativeMainSearchControlPresentation::Created(edit) = host.create_search_control(request)
+                else { panic!("search edit creation failed") };
+            state.search_hwnd = edit;
+            platform_window::show_no_activate(hwnd);
+            let snapshot = || {
+                repaint_main_window(hwnd, false);
+                paint_main_window(hwnd);
+                (*get_state_ptr(hwnd)).paint_buffer.snapshot_rgba(w, h).unwrap()
+            };
+            let before = snapshot();
+            state.hover_idx = 0;
+            note_scroll_time_hint(state);
+            host.set_search_text(edit, "旧查询");
+            assert!(state.search_debounce_timer && state.current_item().is_none());
+            assert!(state.hover_idx < 0 && state.scroll_date_hint_until.is_none());
+            let pending = snapshot();
+            let list = (layout.list_y * w * 4) as usize;
+            assert!(before[list..] == pending[list..], "pending search covered the list");
+            assert!(before[..list] != pending[..list], "no progress indication above list");
+            let first_row = layout.row_rect(0, 1, 0).unwrap();
+            handle_lbutton_down(hwnd, UiPoint { x: first_row.left + 10, y: first_row.top + 10 });
+            assert_eq!(state.down_row, -1, "old row accepted a press during search");
+
+            platform_window::send_message(edit, WM_IME_STARTCOMPOSITION, 0, 0);
+            assert!(state.search_composing && !state.search_debounce_timer);
+            let enter = MSG { hwnd: edit, message: WM_KEYDOWN, wParam: 0x0D, ..std::mem::zeroed() };
+            assert!(!route_search_input_message(&enter), "IME must keep its commit key");
+            let mut times = Vec::new();
+            for term in ["项", "项目", "项目合", "项目合同"].into_iter().cycle().take(100) {
+                let start = Instant::now();
+                host.set_search_text(edit, term);
+                times.push(start.elapsed());
+            }
+            state.refilter();
+            platform_window::send_message(hwnd, WM_TIMER, ID_TIMER_SEARCH_DEBOUNCE, 0);
+            assert!(state.active_load_state().query.is_none() && !state.search_debounce_timer);
+            platform_window::send_message(edit, WM_IME_ENDCOMPOSITION, 0, 0);
+            assert!(!state.search_composing && state.search_debounce_timer);
+            let elapsed = wait_for_search(hwnd);
+            assert_eq!(state.visible_count(), 1);
+            assert_eq!(state.current_item().unwrap().preview, "项目合同");
+            times.sort();
+            println!("{:?} edit p95 {:?}, final query ready {elapsed:?}", state.role, times[94]);
+            note_scroll_time_hint(state);
+            assert!(scroll_time_hint_rect(state).is_none());
+            for term in ["项目", "其他", "不存在"] {
+                host.set_search_text(edit, term);
+                assert!(state.current_item().is_none());
+            }
+            let elapsed = wait_for_search(hwnd);
+            assert_eq!(state.visible_count(), 0);
+            assert_eq!(main_empty_state_kind(state), MainEmptyStateKind::NoMatches);
+            println!("{:?} ordinary query ready {elapsed:?}", state.role);
+            host.set_search_text(edit, "");
+            wait_for_search(hwnd);
+            assert_eq!(state.visible_count(), 2);
+            assert!(!state.search_results_pending());
+            let key = |vk| MSG { hwnd: edit, message: WM_KEYDOWN, wParam: vk, ..std::mem::zeroed() };
+            assert!(route_search_input_message(&key(0x28)));
+            assert_eq!(state.current_item().unwrap().preview, "项目合同");
+            assert!(route_search_input_message(&key(0x26)));
+            assert_eq!(state.current_item().unwrap().preview, "其他资料");
+            let mut repeat = key(0x0d);
+            repeat.lParam = 1 << 30;
+            assert!(route_search_input_message(&repeat));
+            assert!(state.pending_paste_completion.is_none());
+            host.set_search_text(edit, "其他");
+            assert!(route_search_input_message(&enter));
+            assert!(!state.search_debounce_timer);
+            wait_for_search(hwnd);
+            assert_eq!(state.current_item().unwrap().preview, "其他资料");
+            host.set_search_text(edit, "要关闭");
+            close_search_ui(hwnd, state);
+            assert!(!state.search_debounce_timer && !state.search_on && host.search_text(edit).is_empty());
+            wait_for_search(hwnd);
+            assert!(!state.search_results_pending() && state.visible_count() == 2);
+            clear_page_load_results_for_hwnd(hwnd);
+            platform_window::hide(hwnd);
+        }
+    }
+    close_db();
 }
 
 #[test]

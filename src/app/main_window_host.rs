@@ -269,6 +269,9 @@ impl NativeMainWindowHost for WindowsMainWindowHost {
 
     fn apply_main_window_appearance(&mut self, handle: Self::Handle) {
         platform_appearance::set_rounded_corners(handle);
+        // DWMWA_BORDER_COLOR / DWMWA_COLOR_NONE. Unsupported systems ignore
+        // the attribute and retain the normal resize frame.
+        platform_appearance::set_dwm_u32_attribute(handle, 34, 0xffff_fffe);
         unsafe {
             platform_appearance::apply_dark_mode_to_window(handle);
         }

@@ -45,6 +45,9 @@ unsafe fn should_ignore_outside_click_for_point_in_hosts(pt: POINT, hosts: [HWND
     if screen_point_hits_popup_menu(pt) {
         return true;
     }
+    if WindowsWindowIdentityHost::new().is_current_process_window(platform_window::window_from_point(pt)) {
+        return true;
+    }
     for hwnd in hosts {
         if screen_point_hits_window_scope(hwnd, pt) {
             return true;
@@ -94,8 +97,7 @@ unsafe fn window_needs_outside_hide_timer(hwnd: HWND) -> bool {
         return false;
     }
     let state = &*ptr;
-    window_auto_hide_on_blur(state)
-        && (state.role == WindowRole::Quick || state.main_window_noactivate)
+    window_auto_hide_on_blur(state) && !platform_window::is_minimized(hwnd)
 }
 
 unsafe fn refresh_outside_hide_timers() {
@@ -184,6 +186,13 @@ unsafe extern "system" fn quick_escape_keyboard_hook_proc(
 
     let [main, quick] = window_host_hwnds_try();
 
+    // A focused search edit handles its own shortcuts and IME cancellation.
+    if !quick.is_null() && platform_window::is_foreground(quick) {
+        let ptr = get_state_ptr(quick);
+        if ptr.as_ref().is_some_and(|app| app.search_on && !app.main_window_noactivate) {
+            return platform_hook::call_next(code, wparam, lparam);
+        }
+    }
     let ctrl_down = platform_hotkey::control_pressed();
     if platform_hotkey::is_find_vk(event.vk_code) && ctrl_down {
         if platform_window::is_visible(quick) {
@@ -413,9 +422,7 @@ pub(super) unsafe fn handle_outside_click_requested(hwnd: HWND) {
         return;
     }
     let state = &*ptr;
-    if !window_auto_hide_on_blur(state)
-        || !(state.role == WindowRole::Quick || state.main_window_noactivate)
-        || vv_popup_menu_active()
+    if !window_auto_hide_on_blur(state) || vv_popup_menu_active()
     {
         return;
     }
@@ -432,9 +439,6 @@ pub(super) unsafe fn handle_outside_hide_tick(hwnd: HWND) {
     let state = &mut *ptr;
     if !window_auto_hide_on_blur(state) {
         timer::stop(hwnd, ID_TIMER_OUTSIDE_HIDE);
-        return;
-    }
-    if !(state.role == WindowRole::Quick || state.main_window_noactivate) {
         return;
     }
     if vv_popup_menu_active() {

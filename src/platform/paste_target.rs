@@ -223,6 +223,10 @@ fn class_accepts_direct_paste_message(class_name: &str) -> bool {
         || class_name == "scintilla"
 }
 
+fn registry_address_target(window_class: &str, edit_class: &str) -> bool {
+    window_class.eq_ignore_ascii_case("RegEdit_RegEdit") && class_accepts_direct_paste_message(edit_class)
+}
+
 fn focused_direct_paste_control(target: HWND) -> HWND {
     let thread_id = platform_window::window_thread_id(target);
     if thread_id == 0 {
@@ -266,6 +270,11 @@ impl NativePasteTargetHost for WindowsPasteTargetHost {
             let current_thread = platform_process::current_thread_id();
             let target_thread = platform_window::window_thread_id(target);
             let focus_thread = platform_window::window_thread_id(focus);
+            // Regedit often restores its tree instead of its address editor
+            // after the panel takes focus. Only restore the actual saved edit.
+            let restore_address = registry_address_target(
+                &platform_window::class_name(target), &platform_window::class_name(focus))
+                && platform_window::is_visible(focus) && platform_window::is_enabled_by_style(focus);
 
             let mut info: GUITHREADINFO = zeroed();
             info.cbSize = size_of::<GUITHREADINFO>() as u32;
@@ -274,6 +283,7 @@ impl NativePasteTargetHost for WindowsPasteTargetHost {
                 if platform_window::exists(current_focus)
                     && platform_window::root_ancestor(current_focus) == target
                     && current_focus != target
+                    && (current_focus == focus || !restore_address)
                 {
                     return;
                 }
@@ -458,6 +468,11 @@ impl NativePasteTargetHost for WindowsPasteTargetHost {
 
     fn send_paste_shortcut(&mut self, target: Self::Handle) -> bool {
         let control = focused_direct_paste_control(target);
+        if platform_window::class_name(target).eq_ignore_ascii_case("RegEdit_RegEdit") {
+            // Don't send a generic Ctrl+V into the registry tree or values list.
+            return !control.is_null() && platform_window::is_foreground(target)
+                && platform_window::send_message_bounded(control, WM_PASTE, 0, 0).is_some();
+        }
         if !control.is_null() && platform_window::post_hwnd_message(control, WM_PASTE, 0, 0) {
             return true;
         }
@@ -467,6 +482,13 @@ impl NativePasteTargetHost for WindowsPasteTargetHost {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn release_1014_registry_focus_restore_is_limited_to_address_edits() {
+        assert!(super::registry_address_target("RegEdit_RegEdit", "Edit"));
+        assert!(!super::registry_address_target("RegEdit_RegEdit", "SysTreeView32"));
+        assert!(!super::registry_address_target("RegEdit_RegEdit", "SysListView32"));
+        assert!(!super::registry_address_target("CabinetWClass", "Edit"));
+    }
     use super::{
         class_accepts_direct_paste_message, explorer_rename_ancestor_classes, is_telegram_process,
     };

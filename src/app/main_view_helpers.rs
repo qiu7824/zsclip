@@ -122,7 +122,10 @@ pub(super) fn scroll_time_hint_label(state: &AppState) -> Option<String> {
 }
 
 pub(super) fn scroll_time_hint_rect(state: &AppState) -> Option<RECT> {
-    if !scroll_time_hint_visible(state) {
+    if state.search_results_pending()
+        || !state.search_text.trim().is_empty()
+        || !scroll_time_hint_visible(state)
+    {
         return None;
     }
     scroll_time_hint_label(state)?;
@@ -159,10 +162,12 @@ pub(super) fn main_title_button_visibility(settings: &AppSettings) -> TitleButto
 }
 
 pub(super) fn main_empty_state_kind(state: &AppState) -> MainEmptyStateKind {
-    if state.active_load_state().loading {
-        MainEmptyStateKind::Loading
-    } else if state.active_load_state().error.is_some() {
+    if state.active_load_state().error.is_some() {
         MainEmptyStateKind::Error
+    } else if state.search_results_pending() {
+        MainEmptyStateKind::Loading
+    } else if !state.search_text.trim().is_empty() {
+        MainEmptyStateKind::NoMatches
     } else if state.settings.grouping_enabled && state.current_group_filter != 0 {
         MainEmptyStateKind::Group
     } else if state.tab_index == 0 {

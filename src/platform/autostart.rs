@@ -40,7 +40,7 @@ fn apply_enabled(run: &RegistryKey) {
     let Ok(executable) = std::env::current_exe() else {
         return;
     };
-    let command = format!("\"{}\"", executable.display());
+    let command = startup_command(&executable.to_string_lossy());
     if run.set_string(AUTOSTART_VALUE_NAME, &command).is_err() {
         return;
     }
@@ -81,7 +81,17 @@ fn normalize_run_target(value: &str) -> Option<String> {
 }
 
 fn normalize_path(path: &str) -> String {
-    path.replace('/', "\\").to_lowercase()
+    startup_path(path).replace('/', "\\").to_lowercase()
+}
+
+fn startup_path(path: &str) -> &str {
+    path.strip_prefix(r"\\?\")
+        .filter(|path| path.as_bytes().get(1) == Some(&b':'))
+        .unwrap_or(path)
+}
+
+fn startup_command(path: &str) -> String {
+    format!("\"{}\"", startup_path(path))
 }
 
 fn autostart_value_names() -> impl Iterator<Item = &'static str> {
@@ -91,6 +101,15 @@ fn autostart_value_names() -> impl Iterator<Item = &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_1014_startup_command_uses_a_shell_compatible_quoted_drive_path() {
+        let normal = r"D:\Program Files\ZSClip\剪贴板.exe";
+        let extended = r"\\?\D:\Program Files\ZSClip\剪贴板.exe";
+        assert_eq!(startup_command(extended), format!("\"{normal}\""));
+        assert_eq!(normalize_run_target(&startup_command(extended)), Some(normalize_path(normal)));
+        assert_eq!(startup_path(r"\\server\share\app.exe"), r"\\server\share\app.exe");
+    }
 
     #[test]
     fn run_target_normalization_handles_quoted_paths_and_args() {

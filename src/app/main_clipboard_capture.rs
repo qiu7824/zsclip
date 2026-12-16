@@ -144,6 +144,8 @@ fn source_app_uses_fragile_delayed_clipboard_rendering(source_app: &str) -> bool
     let source = source_app.trim().to_ascii_lowercase();
     [
         "cnext",
+        "catstart",
+        "3dxmlplayer",
         "catia",
         "3dexperience",
         "3dexperience launcher",
@@ -290,6 +292,31 @@ fn prefer_screenshot_bitmap(source_app: &str, paths: &[String], has_image: bool)
         && matches!(paths, [path] if path_has_image_extension(path))
 }
 
+fn decode_clipboard_png(bytes: &[u8]) -> Option<ClipboardCaptureReadPayload> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let (width, height) = (reader.info().width as usize, reader.info().height as usize);
+    let pixels = width.checked_mul(height)?;
+    if width > MAX_CAPTURE_SIDE || height > MAX_CAPTURE_SIDE || pixels > MAX_CAPTURE_PIXELS {
+        return None;
+    }
+    let mut buffer = vec![0; reader.output_buffer_size()];
+    let frame = reader.next_frame(&mut buffer).ok()?;
+    if frame.width as usize != width || frame.height as usize != height { return None; }
+    let mut rgba = Vec::with_capacity(pixels * 4);
+    for pixel in buffer[..frame.buffer_size()].chunks_exact(frame.color_type.samples()) {
+        match pixel {
+            [g] => rgba.extend_from_slice(&[*g, *g, *g, 255]),
+            [g, a] => rgba.extend_from_slice(&[*g, *g, *g, *a]),
+            [r, g, b] => rgba.extend_from_slice(&[*r, *g, *b, 255]),
+            [_, _, _, _] => rgba.extend_from_slice(pixel),
+            _ => return None,
+        }
+    }
+    (rgba.len() == pixels * 4).then_some(ClipboardCaptureReadPayload::Image { bytes: rgba, width, height })
+}
+
 fn read_current_clipboard_image(sequence: u32) -> Option<ClipboardCaptureReadPayload> {
     for read in [guarded_read_clipboard_image_rgba, guarded_read_windows_clipboard_bitmap_rgba] {
         if !clipboard_sequence_is_current(sequence) {
@@ -323,6 +350,18 @@ fn read_clipboard_capture_result(
         return empty_clipboard_capture_result(sequence, String::new());
     }
 
+    // Some CAD applications defer rendering. Even opening the clipboard
+    // during their handoff can interfere with their own paste operation.
+    let owner_app = unsafe { clipboard_owner_app_name() };
+    let foreground_app = unsafe { foreground_source_app_name() };
+    let own_clipboard = is_self_clipboard_source_app(&owner_app);
+    let source_app = if owner_app.is_empty() { foreground_app.clone() } else { owner_app };
+    if source_app_uses_fragile_delayed_clipboard_rendering(&source_app)
+        || source_app_uses_fragile_delayed_clipboard_rendering(&foreground_app)
+        || own_clipboard
+    {
+        return empty_clipboard_capture_result(sequence, source_app);
+    }
     let snapshot = platform_clipboard::snapshot_formats();
     if sequence != 0 && snapshot.sequence != 0 && snapshot.sequence != sequence {
         return empty_clipboard_capture_result(sequence, String::new());
@@ -331,28 +370,25 @@ fn read_clipboard_capture_result(
         sequence = snapshot.sequence;
     }
 
-    let owner_app = unsafe { clipboard_owner_app_name() };
-    let own_clipboard = is_self_clipboard_source_app(&owner_app);
-    let foreground_app = unsafe { foreground_source_app_name() };
-    let source_app = if owner_app.is_empty() {
-        foreground_app.clone()
-    } else {
-        owner_app
-    };
     if snapshot.open_failed || !clipboard_sequence_is_current(sequence) {
         return empty_clipboard_capture_result(sequence, source_app);
     }
-    if source_app_uses_fragile_delayed_clipboard_rendering(&source_app)
-        || source_app_uses_fragile_delayed_clipboard_rendering(&foreground_app)
-        || snapshot.has_ignore_capture_format
+    if snapshot.has_ignore_capture_format
         || snapshot.has_only_custom_formats
         || platform_clipboard::should_ignore_capture_by_snapshot(&snapshot)
-        || own_clipboard
     {
         return empty_clipboard_capture_result(sequence, source_app);
     }
 
-    let pixpin_format = snapshot.has_named_format("PixPinData");
+    let pixpin_format = snapshot.has_named_format("PixPinData")
+        || source_app.eq_ignore_ascii_case("PixPin.exe");
+    if snapshot.has_image && (pixpin_format || (!snapshot.has_files && !snapshot.has_text)) {
+        if let Some(payload) = platform_clipboard::png_payload_from_snapshot(&snapshot)
+            .and_then(|bytes| decode_clipboard_png(&bytes))
+        {
+            return ClipboardCaptureReadResult { sequence, source_app, payload };
+        }
+    }
     let file_paths = if snapshot.has_files {
         platform_clipboard::WindowsClipboardHost::read_file_paths()
     } else {
@@ -379,7 +415,7 @@ fn read_clipboard_capture_result(
         })
         .unwrap_or(false);
     // A screenshot's accompanying file can be a lossy export of the bitmap.
-    let bitmap_first = file_paths.as_deref().is_some_and(|paths| {
+    let bitmap_first = (pixpin_format && snapshot.has_image) || file_paths.as_deref().is_some_and(|paths| {
         prefer_screenshot_bitmap(&source_app, paths, snapshot.has_image)
     });
     if bitmap_first {
@@ -1318,9 +1354,13 @@ pub(super) unsafe fn apply_clipboard_capture_read_ready(hwnd: HWND, lparam: LPAR
                 .as_deref()
                 .map(|html| rich_text_content_signature(&normalized, html))
                 .unwrap_or_else(|| text_content_signature(&normalized));
+            // Clipboard owners sometimes publish plain text, then the same
+            // text with HTML. Keep the full signature for persistent storage.
+            let text_key = text_content_signature(&normalized);
+            let transient_key = if text_key.is_empty() { &signature } else { &text_key };
             if consume_programmatic_clipboard_write(sequence, &signature)
                 || state.should_skip_transient_duplicate_capture(
-                    &signature,
+                    transient_key,
                     source_app.as_str(),
                     sequence,
                 )
@@ -1394,6 +1434,26 @@ pub(super) unsafe fn capture_clipboard_guarded(hwnd: HWND) {
 #[cfg(test)]
 mod clipboard_helper_tests {
     use super::*;
+
+    #[test]
+    fn release_1014_registered_png_decodes_without_a_bitmap_and_preserves_alpha() {
+        let mut encoded = Vec::new();
+        let pixels = [12, 34, 56, 0, 111, 99, 77, 210];
+        {
+            let mut encoder = png::Encoder::new(&mut encoded, 2, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.write_header().unwrap().write_image_data(&pixels).unwrap();
+        }
+        let Some(ClipboardCaptureReadPayload::Image { bytes, width, height }) = decode_clipboard_png(&encoded)
+            else {panic!("PNG-only clipboard payload was ignored")};
+        assert_eq!((width, height), (2, 1));
+        assert_eq!(bytes, pixels);
+        assert!(decode_clipboard_png(&encoded[..12]).is_none());
+        assert!(source_app_uses_fragile_delayed_clipboard_rendering("CNEXT.exe"));
+        assert!(source_app_uses_fragile_delayed_clipboard_rendering("CATSTART.exe"));
+        assert!(!source_app_uses_fragile_delayed_clipboard_rendering("PixPin.exe"));
+    }
 
     #[test]
     fn mixed_faststone_image_prefers_pixels_only_for_a_single_image_file() {

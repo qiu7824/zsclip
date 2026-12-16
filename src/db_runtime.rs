@@ -303,6 +303,7 @@ fn validate_schema_column_definition(
         ("items", "text_data", "text_data TEXT") => Ok("text_data TEXT"),
         ("items", "rich_text_html", "rich_text_html TEXT") => Ok("rich_text_html TEXT"),
         ("items", "phrase_title", "phrase_title TEXT NOT NULL DEFAULT ''") => Ok("phrase_title TEXT NOT NULL DEFAULT ''"),
+        ("items", "phrase_order", "phrase_order INTEGER") => Ok("phrase_order INTEGER"),
         ("items", "source_app", "source_app TEXT NOT NULL DEFAULT ''") => {
             Ok("source_app TEXT NOT NULL DEFAULT ''")
         }
@@ -387,6 +388,7 @@ fn migrate_items_schema(conn: &Connection) -> rusqlite::Result<()> {
     ensure_table_column(conn, "items", "text_data", "text_data TEXT")?;
     ensure_table_column(conn, "items", "rich_text_html", "rich_text_html TEXT")?;
     ensure_table_column(conn, "items", "phrase_title", "phrase_title TEXT NOT NULL DEFAULT ''")?;
+    ensure_table_column(conn, "items", "phrase_order", "phrase_order INTEGER")?;
     ensure_table_column(
         conn,
         "items",
@@ -1884,22 +1886,13 @@ fn native_clip_list_items_for_query_internal(
         );
 
         if let Some(near_value) = near_query {
-            let like = search_like_pattern(&near_value.to_lowercase());
+            sql.push_str("), hits AS (SELECT rn FROM base WHERE ");
+            append_search_match(&mut sql, &mut values, &near_value, "searchable_data");
             sql.push_str(
-                "), hits AS (SELECT rn FROM base WHERE LOWER(preview) LIKE ? ESCAPE '\\' \
-                 OR LOWER(source_app) LIKE ? ESCAPE '\\' \
-                 OR LOWER(searchable_data) LIKE ? ESCAPE '\\' \
-                 OR LOWER(phrase_title) LIKE ? ESCAPE '\\' \
-                 OR LOWER(COALESCE(strftime('%m-%d %H:%M', datetime(created_at, 'localtime')), '')) LIKE ? ESCAPE '\\'), \
-                 near_rows AS (SELECT DISTINCT base.rn FROM base JOIN hits ON base.rn BETWEEN hits.rn - 3 AND hits.rn + 3) \
+                "), offsets(n) AS (VALUES(-3),(-2),(-1),(0),(1),(2),(3)) \
                  SELECT id, kind, preview, source_app, pinned, searchable_data, created_at, phrase_title \
-                 FROM base WHERE rn IN (SELECT rn FROM near_rows)",
+                 FROM base WHERE rn IN (SELECT rn + n FROM hits CROSS JOIN offsets)",
             );
-            values.push(rusqlite::types::Value::from(like.clone()));
-            values.push(rusqlite::types::Value::from(like.clone()));
-            values.push(rusqlite::types::Value::from(like.clone()));
-            values.push(rusqlite::types::Value::from(like.clone()));
-            values.push(rusqlite::types::Value::from(like));
         }
 
         sql.push_str(" ORDER BY pinned DESC, id DESC LIMIT ? OFFSET ?");
@@ -2005,7 +1998,35 @@ pub(crate) fn search_like_pattern(value: &str) -> String {
 }
 
 pub(crate) fn search_term_can_match_display_date(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'-' | b':' | b' '))
+    // A bare digit or separator would match the timestamp of most rows.
+    // Leave explicit date:/time: filters to the query parser.
+    value.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'-' | b':' | b' '))
+        && value.as_bytes().windows(3).any(|part| {
+            part[0].is_ascii_digit() && matches!(part[1], b'-' | b':') && part[2].is_ascii_digit()
+        })
+}
+
+// SQLite's built-in LIKE already folds ASCII. Avoid materializing lowercase
+// copies of each clipboard body, especially for a miss across the whole history.
+// Only fixed column expressions are supplied by the two list projections.
+pub(crate) fn append_search_match(
+    sql: &mut String,
+    values: &mut Vec<rusqlite::types::Value>,
+    term: &str,
+    body_column: &'static str,
+) {
+    let param = values.len() + 1;
+    values.push(search_like_pattern(term).into());
+    sql.push_str(&format!(
+        "(preview LIKE ?{param} ESCAPE '\\' OR source_app LIKE ?{param} ESCAPE '\\' \
+         OR {body_column} LIKE ?{param} ESCAPE '\\' OR phrase_title LIKE ?{param} ESCAPE '\\'"
+    ));
+    if search_term_can_match_display_date(term) {
+        sql.push_str(&format!(
+            " OR strftime('%m-%d %H:%M', created_at, 'localtime') LIKE ?{param} ESCAPE '\\'"
+        ));
+    }
+    sql.push(')');
 }
 
 fn current_native_search_date_context() -> SearchDateContext {
@@ -2048,26 +2069,12 @@ fn append_native_clip_query_filters(
         }
     }
     for term in search_terms {
-        let like = search_like_pattern(&term.to_lowercase());
-        sql.push_str(
-            " AND (LOWER(COALESCE(preview, '')) LIKE ? ESCAPE '\\' \
-             OR LOWER(COALESCE(source_app, '')) LIKE ? ESCAPE '\\' \
-             OR LOWER(COALESCE(file_paths, text_data, '')) LIKE ? ESCAPE '\\' \
-             OR LOWER(phrase_title) LIKE ? ESCAPE '\\'",
-        );
-        values.push(rusqlite::types::Value::from(like.clone()));
-        values.push(rusqlite::types::Value::from(like.clone()));
-        values.push(rusqlite::types::Value::from(like.clone()));
-        values.push(rusqlite::types::Value::from(like.clone()));
-        if search_term_can_match_display_date(&term) {
-            sql.push_str(" OR strftime('%m-%d %H:%M', datetime(created_at, 'localtime')) LIKE ? ESCAPE '\\'");
-            values.push(rusqlite::types::Value::from(like));
-        }
-        sql.push(')');
+        sql.push_str(" AND ");
+        append_search_match(sql, values, &term, "COALESCE(file_paths, text_data)");
     }
     if let Some(app_value) = app_filter {
-        sql.push_str(" AND LOWER(COALESCE(source_app, '')) LIKE ? ESCAPE '\\'");
-        values.push(rusqlite::types::Value::from(search_like_pattern(&app_value.to_lowercase())));
+        sql.push_str(" AND source_app LIKE ? ESCAPE '\\'");
+        values.push(rusqlite::types::Value::from(search_like_pattern(&app_value)));
     }
     match time_filter {
         Some(SearchTimeFilter::ExactDay(day)) => {

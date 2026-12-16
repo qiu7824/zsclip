@@ -29,6 +29,7 @@ pub(crate) struct AppSettings {
     pub(crate) tray_icon_enabled: bool,
     pub(crate) app_icon_visible: bool,
     pub(crate) dark_mode_enabled: bool,
+    pub(crate) follow_system_theme: bool,
     pub(crate) click_hide: bool,
     pub(crate) auto_hide_on_blur: bool,
     pub(crate) edge_auto_hide: bool,
@@ -68,6 +69,7 @@ pub(crate) struct AppSettings {
     pub(crate) move_pasted_item_to_top: bool,
     pub(crate) dedupe_filter_enabled: bool,
     pub(crate) persistent_search_box: bool,
+    pub(crate) direct_search: bool,
     pub(crate) copy_success_sound_enabled: bool,
     pub(crate) paste_success_sound_enabled: bool,
     pub(crate) paste_success_sound_kind: String,
@@ -171,6 +173,7 @@ impl Default for AppSettings {
             tray_icon_enabled: true,
             app_icon_visible: true,
             dark_mode_enabled: platform_appearance::system_is_dark_mode(),
+            follow_system_theme: false,
             click_hide: false,
             auto_hide_on_blur: false,
             edge_auto_hide: false,
@@ -210,6 +213,7 @@ impl Default for AppSettings {
             move_pasted_item_to_top: false,
             dedupe_filter_enabled: true,
             persistent_search_box: false,
+            direct_search: false,
             copy_success_sound_enabled: false,
             paste_success_sound_enabled: false,
             paste_success_sound_kind: "default".to_string(),
@@ -420,6 +424,7 @@ pub(crate) struct AppState {
     pub(crate) hover_btn: &'static str,
     pub(crate) down_btn: &'static str,
     pub(crate) down_row: i32,
+    pub(super) phrase_drag: Option<(i64, u64)>,
     pub(crate) down_x: i32,
     pub(crate) down_y: i32,
     pub(crate) hover_tab: i32,
@@ -941,7 +946,7 @@ impl AppState {
         } else {
             None
         };
-        platform_appearance::set_dark_mode_enabled(settings.dark_mode_enabled);
+        platform_appearance::set_dark_mode_enabled(settings.effective_dark_mode());
         let theme = Theme::default();
         let mut state = Self {
             role,
@@ -969,10 +974,14 @@ impl AppState {
             record_groups: Vec::new(),
             phrase_groups: Vec::new(),
             tab_kind_filters: [ClipKindFilter::All, ClipKindFilter::All],
-            list: ClipListState::default(),
+            list: ClipListState {
+                search_on: settings.persistent_search_box || settings.direct_search,
+                ..ClipListState::default()
+            },
             hover_btn: "",
             down_btn: "",
             down_row: -1,
+            phrase_drag: None,
             down_x: 0,
             down_y: 0,
             hover_tab: -1,
@@ -1192,6 +1201,10 @@ impl AppState {
     }
 
     pub(super) fn ensure_tab_query_loaded(&mut self, tab: usize) {
+        // A concurrent clipboard refresh must not bypass input coalescing.
+        if self.search_composing || self.search_debounce_timer {
+            return;
+        }
         let desired = self.desired_query_for_tab(tab);
         let load = self.load_state_for_tab(tab);
         if load.query.as_ref() == Some(&desired) && load.error.is_none() {
@@ -1231,7 +1244,7 @@ impl AppState {
     }
 
     pub(super) fn maybe_request_more_for_active_tab(&mut self) {
-        if self.search_debounce_timer {
+        if self.search_debounce_timer || self.search_composing {
             return;
         }
         let tab = self.tab_index;
@@ -1297,6 +1310,13 @@ impl AppState {
 
         if result.tab == self.tab_index {
             self.list.apply_visible_len(self.active_items().len());
+            if result.reset && self.search_on {
+                // A queued hover from the old page must not open a preview
+                // for an unrelated row under the stationary pointer.
+                self.hover_idx = -1;
+                self.hover_quick_action = None;
+                self.scroll_date_hint_until = None;
+            }
             self.clamp_scroll();
             self.maybe_request_more_for_active_tab();
         }

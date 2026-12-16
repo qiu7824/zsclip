@@ -821,6 +821,21 @@ pub(crate) fn cf_html_extract_fragment(raw: &str) -> Option<String> {
     crate::app_core::clipboard_html::fragment(raw)
 }
 
+pub(crate) fn png_payload_from_snapshot(snapshot: &ClipboardFormatSnapshot) -> Option<Vec<u8>> {
+    let format = snapshot.named_format_id(FORMAT_PNG)
+        .or_else(|| snapshot.named_format_id(FORMAT_IMAGE_PNG))?;
+    if !open_for_read(snapshot.sequence) {
+        return None;
+    }
+    let bytes = if clipboard_sequence_matches(snapshot.sequence) {
+        format_data_bytes(format, 64 * 1024 * 1024)
+    } else {
+        None
+    };
+    close();
+    bytes.filter(|_| clipboard_sequence_matches(snapshot.sequence))
+}
+
 pub(crate) fn html_format_payload_from_snapshot(
     snapshot: &ClipboardFormatSnapshot,
 ) -> Option<String> {

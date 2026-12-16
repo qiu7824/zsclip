@@ -660,6 +660,8 @@ pub(crate) fn settings_control_role_for_control(cmd: isize) -> Option<SettingsCo
         | IDC_SET_PASTE_MOVE_TOP
         | IDC_SET_DEDUPE_FILTER
         | IDC_SET_PERSIST_SEARCH
+        | crate::win_system_params::IDC_SET_FOLLOW_THEME
+        | crate::win_system_params::IDC_SET_DIRECT_SEARCH
         | IDC_SET_COPY_SOUND_ENABLE
         | IDC_SET_PASTE_SOUND_ENABLE
         | IDC_SET_SKIP_WINDOW_ENABLE

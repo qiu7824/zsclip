@@ -126,3 +126,5 @@ pub const IDC_SET_NOTES_OPEN: isize = 6217;
 pub const IDC_SET_NOTES_ENABLE: isize = 7107;
 pub const IDC_SET_UPDATE_NOTES: isize = 5174;
 pub const IDC_SET_UPDATE_SOURCE: isize = 5175;
+pub const IDC_SET_FOLLOW_THEME: isize = 5176;
+pub const IDC_SET_DIRECT_SEARCH: isize = 5177;

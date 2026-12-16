@@ -516,7 +516,7 @@ pub(crate) fn main_search_visibility_plan(
     input: MainSearchVisibilityInput,
 ) -> MainSearchVisibilityPlan {
     let request = match input.request {
-        MainSearchVisibilityRequest::Toggle if input.search_on => {
+        MainSearchVisibilityRequest::Toggle if input.search_on && !input.persistent_search_box => {
             MainSearchVisibilityRequest::Close
         }
         MainSearchVisibilityRequest::Toggle => MainSearchVisibilityRequest::Open,

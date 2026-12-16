@@ -6,9 +6,17 @@ pub(super) unsafe fn settings_refresh_integrations_after_commit(
     baseline: &SettingsAppEffectBaseline,
 ) {
     if baseline.auto_start != app.settings.auto_start {
+        let requested = app.settings.auto_start;
         app.settings.auto_start = apply_autostart(app.settings.auto_start);
         st.draft.auto_start = app.settings.auto_start;
         save_state_settings(app);
+        if app.settings.auto_start != requested {
+            repaint_settings_control(st.chk_autostart);
+            show_native_dialog_message(st.parent_hwnd, tr("开机自启", "Startup"),
+                tr("Windows 未能保存启动项，请检查任务管理器中的启动应用及程序路径。",
+                    "Windows could not apply the startup entry. Check Startup apps and the application path."),
+                NativeDialogLevel::Warning);
+        }
     }
     if baseline.tray_icon_enabled != app.settings.tray_icon_enabled {
         let main_hwnd = main_window_hwnd();

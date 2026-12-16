@@ -11,7 +11,9 @@ pub(super) fn settings_toggle_general_get(st: &SettingsWndState, cid: isize) -> 
         IDC_SET_SILENTSTART => Some(st.draft.silent_start),
         IDC_SET_TRAYICON => Some(st.draft.tray_icon_enabled),
         IDC_SET_APP_ICON_VISIBLE => Some(st.draft.app_icon_visible),
-        IDC_SET_DARK_MODE => Some(st.draft.dark_mode_enabled),
+        IDC_SET_DARK_MODE => Some(st.draft.effective_dark_mode()),
+        crate::win_system_params::IDC_SET_FOLLOW_THEME => Some(st.draft.follow_system_theme),
+        crate::win_system_params::IDC_SET_DIRECT_SEARCH => Some(st.draft.direct_search),
         IDC_SET_CLOSETRAY => Some(st.draft.close_without_exit),
         IDC_SET_CLICK_HIDE => Some(st.draft.click_hide),
         IDC_SET_PASTE_MOVE_TOP => Some(st.draft.move_pasted_item_to_top),
@@ -43,7 +45,15 @@ pub(super) fn settings_toggle_general_flip(st: &mut SettingsWndState, cid: isize
         IDC_SET_SILENTSTART => st.draft.silent_start = !st.draft.silent_start,
         IDC_SET_TRAYICON => st.draft.tray_icon_enabled = !st.draft.tray_icon_enabled,
         IDC_SET_APP_ICON_VISIBLE => st.draft.app_icon_visible = !st.draft.app_icon_visible,
-        IDC_SET_DARK_MODE => st.draft.dark_mode_enabled = !st.draft.dark_mode_enabled,
+        IDC_SET_DARK_MODE => {
+            st.draft.dark_mode_enabled = !st.draft.effective_dark_mode();
+            st.draft.follow_system_theme = false;
+        }
+        crate::win_system_params::IDC_SET_FOLLOW_THEME => {
+            st.draft.dark_mode_enabled = st.draft.effective_dark_mode();
+            st.draft.follow_system_theme = !st.draft.follow_system_theme;
+        }
+        crate::win_system_params::IDC_SET_DIRECT_SEARCH => st.draft.direct_search = !st.draft.direct_search,
         IDC_SET_CLOSETRAY => st.draft.close_without_exit = !st.draft.close_without_exit,
         IDC_SET_CLICK_HIDE => st.draft.click_hide = !st.draft.click_hide,
         IDC_SET_PASTE_MOVE_TOP => {

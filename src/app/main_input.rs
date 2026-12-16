@@ -35,6 +35,14 @@ pub(super) unsafe fn handle_mouse_move(hwnd: HWND, position: UiPoint) {
     let x = position.x;
     let y = position.y;
     let layout = state.layout();
+    if state.phrase_drag.is_some() {
+        let row = hit_test_row(state, x, y);
+        if state.hover_idx != row {
+            state.hover_idx = row;
+            repaint_main_window(hwnd, false);
+        }
+        return;
+    }
     let title_buttons = main_title_button_visibility(&state.settings);
     let current_hover = main_hover_target_from_state(state);
     let category_bar=state.category_bar();
@@ -84,6 +92,16 @@ pub(super) unsafe fn handle_mouse_move(hwnd: HWND, position: UiPoint) {
         if dx >= drag_cx || dy >= drag_cy {
             let drag_row = state.down_row;
             state.down_row = -1;
+            if super::phrase_tools::active(state) && !hotkey::control_pressed()
+                && state.search_text.trim().is_empty() && !state.search_results_pending()
+            {
+                if let Some(item) = state.phrases.get(drag_row as usize) {
+                    state.phrase_drag = Some((item.id, state.app_data_generation));
+                    hide_hover_preview();
+                    capture_main_pointer(hwnd);
+                    return;
+                }
+            }
             if begin_row_drag_export(hwnd, state, drag_row) {
                 repaint_main_window(hwnd, false);
                 return;
@@ -140,6 +158,11 @@ pub(super) unsafe fn handle_lbutton_down(hwnd: HWND, position: UiPoint) {
     let x = position.x;
     let y = position.y;
     let layout = state.layout();
+    if state.search_on && layout.search_rect().contains(x, y) {
+        // The padded frame belongs to the parent, outside the native edit.
+        WindowsMainSearchControlHost::new().focus_search(state.search_hwnd);
+        return;
+    }
     if window_pin_visible(state) && pt_in_rect(x, y, &window_pin_rect(state)) {
         state.down_btn = "window_pin";
         capture_main_pointer(hwnd);
@@ -147,6 +170,7 @@ pub(super) unsafe fn handle_lbutton_down(hwnd: HWND, position: UiPoint) {
         return;
     }
     if super::main_customization::handle_category_click(hwnd,state,x,y) {return;}
+    if super::phrase_tools::click(hwnd, state, x, y) { return; }
     if let Some(action)=state.quick_action_hit(x,y) {
         state.down_quick_action=Some(action); state.down_row=-1;
         capture_main_pointer(hwnd); repaint_main_window(hwnd,false);return;
@@ -221,6 +245,10 @@ pub(super) unsafe fn handle_lbutton_down(hwnd: HWND, position: UiPoint) {
             return;
         }
         MainPointerDownTarget::Row(idx) => {
+            if state.search_results_pending() {
+                state.down_row = -1;
+                return;
+            }
             let clear_plan =
                 layout.pointer_down_state_plan(MainPointerDownTarget::None, x, y, state.scroll_y);
             apply_main_pointer_down_state_plan(state, clear_plan);
@@ -278,6 +306,7 @@ pub(super) unsafe fn handle_lbutton_up(hwnd: HWND, position: UiPoint) {
     let state = &mut *ptr;
     let x = position.x;
     let y = position.y;
+    if super::phrase_tools::finish_drag(hwnd, state, x, y) { return; }
     if let Some((id,action))=state.down_quick_action.take() {
         release_main_pointer(hwnd);
         if state.quick_action_hit(x,y)==Some((id,action)) { super::main_customization::perform_quick_action(hwnd,state,id,action); }
@@ -476,6 +505,15 @@ pub(super) unsafe fn handle_rbutton_up(hwnd: HWND, position: UiPoint) {
 
     let idx = hit_test_row(state, x, y);
     if idx < 0 {
+        if super::phrase_tools::active(state) && state.layout().list_rect().contains(x, y) {
+            let mut pt = POINT { x, y };
+            platform_window::client_to_screen(hwnd, &mut pt);
+            vv_set_popup_menu_active(true);
+            let cmd = platform_menu::WindowsPopupMenuHost::new().present_popup_menu(hwnd, pt.x, pt.y,
+                NativePopupMenuPlacement::TopLeft, &[super::phrase_tools::new_entry()]);
+            vv_set_popup_menu_active(false);
+            if cmd == super::phrase_tools::NEW_PHRASE { super::phrase_tools::create(hwnd, state); }
+        }
         return;
     }
     if !windows_main_tool_action_available(NativeHostMainToolAction::RowMenu) {
@@ -544,6 +582,10 @@ pub(super) unsafe fn handle_rbutton_up(hwnd: HWND, position: UiPoint) {
         current_can_translate,
     );
     if cmd != 0 {
+        if cmd == super::phrase_tools::NEW_PHRASE {
+            super::phrase_tools::create(hwnd, state);
+            return;
+        }
         if cmd == menu_ids::ROW_CREATE_GROUP {
             super::main_row_commands::create_group_for_selection(hwnd, state, category, &item_ids, generation);
             return;
@@ -604,16 +646,36 @@ unsafe fn queue_main_window_command_intent(
     platform_window::post_hwnd_message(hwnd, WM_MAIN_COMMANDS_READY, 0, 0);
 }
 
-unsafe fn execute_main_shortcut_action(
+pub(super) unsafe fn execute_main_shortcut_action(
     hwnd: HWND,
     state: &mut AppState,
     action: MainShortcutAction,
 ) {
     if matches!(action, MainShortcutAction::Escape) {
+        if state.phrase_drag.take().is_some() {
+            release_main_pointer(hwnd);
+            state.down_row = -1;
+            repaint_main_window(hwnd, false);
+            return;
+        }
+        if state.search_composing {
+            return;
+        }
         cancel_queued_paste_attempt(hwnd, state);
         vv_popup_hide(hwnd, state);
         hide_hover_preview();
+        if state.search_on && !state.search_text.is_empty() {
+            WindowsMainSearchControlHost::new().set_search_text(state.search_hwnd, "");
+            return;
+        }
         hide_main_window(hwnd);
+        return;
+    }
+    if action == MainShortcutAction::ActivateSelection && state.active_load_state().error.is_some() {
+        apply_search_filter(hwnd, state);
+        return;
+    }
+    if state.search_results_pending() && action != MainShortcutAction::ToggleSearch {
         return;
     }
     let escape_plan =
@@ -621,6 +683,7 @@ unsafe fn execute_main_shortcut_action(
     match main_shortcut_execution_plan(action, escape_plan) {
         MainShortcutExecutionPlan::MoveSelection { delta, extend } => {
             move_main_selection(state, delta, extend);
+            state.maybe_request_more_for_active_tab();
             repaint_main_window(hwnd, false);
         }
         MainShortcutExecutionPlan::ActivateSelection => {

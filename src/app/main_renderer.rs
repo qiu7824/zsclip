@@ -79,7 +79,8 @@ fn main_text_command_text(role: MainTextRole) -> &'static str {
         MainTextRole::SegmentRecords => "复制记录",
         MainTextRole::SegmentPhrases => "常用短语",
         MainTextRole::EmptyLoading => tr("正在加载...", "Loading..."),
-        MainTextRole::EmptyError => tr("加载失败，请稍后重试", "Loading failed. Please try again."),
+        MainTextRole::EmptyError => tr("加载失败，请按 Enter 重试", "Loading failed. Press Enter to retry."),
+        MainTextRole::EmptySearch => tr("没有匹配的记录", "No matching records"),
         MainTextRole::EmptyGroup => tr("当前分组暂无记录", "No records in this group"),
         MainTextRole::EmptyRecords => tr("暂无剪贴板记录", "No clipboard records yet"),
         MainTextRole::EmptyPhrases => tr("暂无短语", "No phrases yet"),
@@ -229,6 +230,16 @@ pub(super) unsafe fn draw_main_icon_command(hdc: HDC, command: MainIconCommand, 
     }
 }
 
+fn search_progress_rect(layout: &MainUiLayout) -> RECT {
+    let bounds = layout.search_host_plan(true).input_rect;
+    RECT {
+        left: bounds.left,
+        top: bounds.bottom + 1,
+        right: bounds.right,
+        bottom: bounds.bottom + 3,
+    }
+}
+
 pub(super) unsafe fn paint_main_window(hwnd: HWND) {
     let ptr = get_state_ptr(hwnd);
     if ptr.is_null() {
@@ -267,13 +278,16 @@ pub(super) unsafe fn paint_main_window(hwnd: HWND) {
     let frame_dc = platform_gdi::save_dc(memdc);
 
     let layout = state.layout();
-    let mut row_icon_kinds = vec![MainIconKind::Text; state.visible_count()];
+    let pending = state.search_results_pending();
+    let failed = state.active_load_state().error.is_some();
+    let visible_len = if failed { 0 } else { state.visible_count() };
+    let mut row_icon_kinds = vec![MainIconKind::Text; visible_len];
     let first = layout.row_index_at_offset(state.scroll_y).max(0) as usize;
     let end = (layout
         .row_index_at_offset(state.scroll_y + layout.list_view_height())
         .max(0) as usize
         + 2)
-    .min(state.visible_count());
+    .min(visible_len);
     for i in first..end {
         let item = &state.active_items()[i];
         row_icon_kinds[i] = match item.kind {
@@ -285,28 +299,35 @@ pub(super) unsafe fn paint_main_window(hwnd: HWND) {
     }
     let render_plan = layout.render_plan(MainRenderInput {
         client_rect: client_bounds,
-        visible_len: state.visible_count(),
+        visible_len,
         scroll_y: state.scroll_y,
         empty_state: main_empty_state_kind(state),
-        hover_idx: state.hover_idx,
-        sel_idx: state.sel_idx,
-        selected_rows: state.selected_rows.iter().copied().collect(),
+        hover_idx: if pending { -1 } else { state.hover_idx },
+        sel_idx: if pending { -1 } else { state.sel_idx },
+        selected_rows: if pending {
+            Vec::new()
+        } else {
+            state.selected_rows.iter().copied().collect()
+        },
         row_icon_kinds,
         tab_index: state.tab_index as i32,
         hover_tab: state.hover_tab,
         hover_title_button: state.hover_btn,
         down_title_button: state.down_btn,
         search_on: state.search_on,
-        active_loading: state.active_load_state().loading,
+        active_loading: state.active_load_state().loading && !pending && !state.search_on,
         scroll_fade_alpha: state.scroll_fade_alpha,
         hover_scroll: state.hover_scroll,
-        scroll_to_top_visible: scroll_to_top_visible(state),
+        scroll_to_top_visible: !failed && scroll_to_top_visible(state),
         hover_scroll_to_top: state.hover_to_top,
         down_scroll_to_top: state.down_to_top,
         title_buttons: main_title_button_visibility(&state.settings),
     });
     for command in &render_plan.chrome_commands {
         draw_main_paint_command(memdc, *command, th);
+    }
+    if state.search_on && pending && !failed {
+        draw_round_fill(memdc as _, &search_progress_rect(&layout), th.accent, 1);
     }
     for command in &render_plan.icon_commands {
         if !state.settings.app_icon_visible && matches!(command.kind, MainIconKind::App) {
@@ -356,6 +377,7 @@ pub(super) unsafe fn paint_main_window(hwnd: HWND) {
     }
 
     super::main_customization::draw_category_bar(memdc,state,th);
+    super::phrase_tools::draw(memdc, state, th);
 
     let saved_clip = platform_gdi::save_dc(memdc);
     let list_clip_rc: RECT = render_plan.list_clip_rect.into();
@@ -366,19 +388,19 @@ pub(super) unsafe fn paint_main_window(hwnd: HWND) {
         list_clip_rc.right,
         list_clip_rc.bottom,
     );
-    if state.visible_count() == 0 {
-        if state.active_manual_tab_id().is_some() && !state.search_results_pending() {
+    if visible_len == 0 {
+        if state.active_manual_tab_id().is_some() && !pending && state.search_text.trim().is_empty() {
             if let Some(rect) = render_plan.empty_state_rect {
                 draw_text_ex(memdc, tr("标签暂无内容；右键记录可添加到标签", "Empty tag; right-click a record to add it"),
                     &rect.into(), th.text_muted, layout.row_text_size(), false, true, ui_text_font_family());
             }
         } else {
-        draw_main_text_commands(
-            memdc,
-            &render_plan.text_commands,
-            MainTextLayer::Content,
-            th,
-        );
+            draw_main_text_commands(
+                memdc,
+                &render_plan.text_commands,
+                MainTextLayer::Content,
+                th,
+            );
         }
     } else {
         if !state.settings.card_view_enabled {
@@ -497,15 +519,6 @@ pub(super) unsafe fn paint_main_window(hwnd: HWND) {
         );
     }
 
-    if state.search_results_pending() && state.visible_count() > 0 {
-        let rect = RECT { left: layout.list_x + 8, top: layout.list_y + 2,
-            right: layout.list_x + layout.list_w - 8, bottom: layout.list_y + 32 };
-        draw_round_fill(memdc as _, &rect, th.surface, 4);
-        let label = if state.active_load_state().error.is_some() {
-            tr("搜索失败，请按 Enter 重试", "Search failed. Press Enter to retry")
-        } else { tr("搜索中，上一组结果暂不可操作…", "Searching; previous results are temporarily unavailable…") };
-        draw_text_ex(memdc, label, &rect, th.text_muted, layout.row_text_size(), false, true, ui_text_font_family());
-    }
     for command in &render_plan.overlay_commands {
         draw_main_paint_command(memdc, *command, th);
     }
@@ -574,6 +587,20 @@ unsafe fn draw_rgba_image_fit(
 #[cfg(test)]
 mod visual_regression_tests {
     use super::*;
+
+    #[test]
+    fn search_progress_stays_below_edit_text_and_above_the_list() {
+        for dpi in [96, 120, 144, 192] {
+            for pinned in [false, true] {
+                let layout = main_layout_for_dpi(dpi).with_pin_button(pinned);
+                let search = layout.search_host_plan(true);
+                let bar = search_progress_rect(&layout);
+                assert!(bar.left < bar.right && bar.top < bar.bottom);
+                assert!(bar.top >= search.input_rect.bottom);
+                assert!(bar.bottom <= search.outer_rect.bottom && bar.bottom < layout.list_y);
+            }
+        }
+    }
 
     #[test]
     fn image_rows_have_no_frame_and_heights_use_dropdown_rendering() {

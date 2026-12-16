@@ -6248,10 +6248,13 @@ fn release_workflow_bundles_macos_icon_and_ad_hoc_signature() {
     assert!(workflow.contains("iconutil -c icns"));
     assert!(workflow.contains("AppIcon.icns"));
     assert!(workflow.contains("<key>CFBundleIconFile</key>"));
-    assert!(workflow.contains("<string>AppIcon</string>"));
-    assert!(workflow.contains("codesign --force --deep --sign - dist/ZSClip.app"));
+    assert!(workflow.contains("<string>AppIcon.icns</string>"));
+    assert!(workflow.contains("codesign --force --sign - --identifier com.zsclip.app dist/ZSClip.app"));
     assert!(workflow.contains("codesign --verify --deep --strict dist/ZSClip.app"));
-    assert!(workflow.contains("xattr -dr com.apple.quarantine /Applications/ZSClip.app"));
+    assert!(workflow.contains("hdiutil verify \"$dmg\""));
+    assert!(workflow.contains("codesign --verify --strict --deep \"$mount_dir/ZSClip.app\""));
+    assert!(workflow.contains("plutil -lint"));
+    assert!(!workflow.contains("xattr -dr com.apple.quarantine"));
     assert!(workflow.contains("zsclip-windows-x86_64-no-lan-portable.zip"));
     assert!(workflow.contains("ExistingAutostartEnabled()"));
     assert!(workflow.contains("WizardForm.TasksList.Checked[TaskIndex]"));

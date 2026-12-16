@@ -1,5 +1,22 @@
 use super::prelude::*;
 
+unsafe fn refresh_system_theme(hwnd: HWND) {
+    let Some(app) = get_state_ptr(hwnd).as_mut() else { return };
+    let dark = app.settings.effective_dark_mode();
+    if platform_appearance::is_dark_mode() != dark {
+        platform_appearance::set_dark_mode_enabled(dark);
+        platform_appearance::init_dark_mode_for_process();
+        super::notes_window::refresh_appearance();
+    }
+    app.theme = Theme::default();
+    refresh_search_theme_resources(app);
+    WindowsMainWindowHost::new(Some(wnd_proc)).apply_main_window_appearance(hwnd);
+    if platform_window::exists(app.settings_hwnd) {
+        handle_settings_theme_changed(app.settings_hwnd);
+    }
+    repaint_main_window(hwnd, true);
+}
+
 fn windows_main_action_from_native_specs(command: &Command) -> Option<NativeHostUiAction> {
     native_host_main_action_button_specs()
         .into_iter()
@@ -263,6 +280,9 @@ pub(super) unsafe fn handle_main_timer_task(hwnd: HWND, task: MainTimerTask) {
             let ptr = get_state_ptr(hwnd);
             if !ptr.is_null() {
                 let state = &mut *ptr;
+                if !state.search_debounce_timer || state.search_composing {
+                    return;
+                }
                 stop_search_debounce_timer(hwnd, state);
                 apply_search_filter(hwnd, state);
             }
@@ -402,15 +422,14 @@ pub(super) unsafe fn dispatch_main_ui_event(hwnd: HWND, event: UiEvent) -> bool 
         UiEvent::AppActivationChanged { active } => {
             handle_main_app_activation_changed(hwnd, active)
         }
-        UiEvent::SystemMetricsChanged => handle_main_system_metrics_changed(hwnd),
-        UiEvent::ThemeChanged => {
+        UiEvent::SystemMetricsChanged => {
             let ptr = get_state_ptr(hwnd);
-            if !ptr.is_null() {
-                (*ptr).theme = Theme::default();
+            if !ptr.is_null() && (*ptr).settings.follow_system_theme {
+                refresh_system_theme(hwnd);
             }
-            WindowsMainWindowHost::new(Some(wnd_proc)).apply_main_window_appearance(hwnd);
-            repaint_main_window(hwnd, true);
+            handle_main_system_metrics_changed(hwnd);
         }
+        UiEvent::ThemeChanged => refresh_system_theme(hwnd),
         UiEvent::WindowMoved => handle_main_window_moved(hwnd),
         UiEvent::WindowMoveCompleted => handle_main_window_move_completed(hwnd),
         UiEvent::DpiChanged { dpi } => handle_main_dpi_changed(hwnd, dpi),

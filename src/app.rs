@@ -27,6 +27,7 @@ mod main_row_commands;
 mod main_row_tools;
 mod main_search;
 mod main_search_host;
+mod phrase_tools;
 mod main_startup_integrations;
 mod main_view_helpers;
 mod main_window;
@@ -165,7 +166,7 @@ pub(crate) use self::main_edge_auto_hide::{
 };
 pub(crate) use self::main_entry::run;
 pub(crate) use self::main_low_level_input::refresh_low_level_input_hooks;
-pub(crate) use self::main_search::{layout_children, reset_search_ui_state};
+pub(crate) use self::main_search::{focus_search_on_show, layout_children, reset_search_ui_state};
 pub(crate) use self::main_window::{
     hide_main_window, present_main_window, refresh_main_window_layout_for_monitor,
     schedule_hidden_memory_reclaim_after_activity,

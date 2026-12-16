@@ -299,7 +299,7 @@ pub(crate) unsafe fn add_tray_icon_localized(hwnd: HWND, icon: isize) -> bool {
 
 unsafe fn position_main_window_for_state(hwnd: HWND, state: &AppState, by_hotkey: bool) {
     let pt = platform_input::cursor_pos().unwrap_or_else(|| zeroed());
-    if state.settings.edge_auto_hide {
+    if state.settings.edge_auto_hide && state.settings.show_pos_mode == "last" {
         if let Some((restore_x, restore_y)) = edge_preferred_position(state) {
             position_window_at_restore(hwnd, restore_x, restore_y, &state.settings);
             return;
@@ -420,6 +420,7 @@ pub(crate) unsafe fn show_main_window(hwnd: HWND, by_hotkey: bool) {
     }
     crate::app::set_main_window_activation_policy(hwnd, true);
     crate::app::present_main_window(hwnd, NativeMainWindowPresentMode::ActivateAndFocus);
+    crate::app::focus_search_on_show(hwnd);
     crate::app::refresh_low_level_input_hooks();
 }
 
@@ -447,6 +448,7 @@ pub(crate) unsafe fn show_quick_window(by_hotkey: bool, plain_text_mode: bool) {
     }
     crate::app::set_main_window_activation_policy(hwnd, false);
     crate::app::present_main_window(hwnd, NativeMainWindowPresentMode::NoActivate);
+    crate::app::focus_search_on_show(hwnd);
     crate::app::refresh_low_level_input_hooks();
 }
 

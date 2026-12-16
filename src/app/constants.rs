@@ -60,7 +60,9 @@ pub(in crate::app) const MAX_CAPTURE_PIXELS: usize = 16_000_000;
 pub(in crate::app) const MAX_CAPTURE_SIDE: usize = 8192;
 pub(in crate::app) const MAX_CLIPBOARD_BITMAP_DECODE_PIXELS: usize = MAX_CAPTURE_PIXELS * 2;
 
-pub(in crate::app) const EN_CHANGE_CODE: u16 = 0x0300;
+#[cfg(test)]
+pub(in crate::app) const EN_CHANGE_CODE: u16 =
+    windows_sys::Win32::UI::WindowsAndMessaging::EN_CHANGE as u16;
 
 pub(in crate::app) type AppResult<T> = Result<T, io::Error>;
 

@@ -98,30 +98,56 @@ fn github_api() -> Result<String, String> {
     ))
 }
 
+fn fetch_manifest(
+    url: &str,
+    fetch: &mut dyn FnMut(&str, bool) -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, String> {
+    let resolved;
+    let url = if crate::lanzou_update::is_share_url(url) {
+        resolved =
+            crate::lanzou_update::resolve_file(url, crate::lanzou_update::MANIFEST_NAME, fetch)?;
+        resolved.as_str()
+    } else {
+        url
+    };
+    if !update_feed::https_url(url) {
+        return Err("版本信息下载地址不是公开 HTTPS 地址。".into());
+    }
+    fetch(url, false)
+}
+
 fn check_with(
     source: &UpdateSource,
     no_lan: bool,
     fetch: &mut dyn FnMut(&str, bool) -> Result<Vec<u8>, String>,
 ) -> Result<ReleaseInfo, String> {
     update_feed::validate_source(source)?;
-    let custom = !source.manifest_url.trim().is_empty();
-    let mut url = if custom {
-        source.manifest_url.clone()
-    } else {
-        github_api()?
-    };
-    if crate::lanzou_update::is_share_url(&url) {
-        url = crate::lanzou_update::resolve_file(&url, crate::lanzou_update::MANIFEST_NAME, fetch)?;
+    let custom = source.manifest_url.trim();
+    if !custom.is_empty() {
+        let body = fetch_manifest(custom, fetch)?;
+        return update_feed::parse_release(&body, true, no_lan);
     }
-    if !update_feed::https_url(&url) {
-        return Err("版本信息下载地址不是公开 HTTPS 地址。".into());
-    }
-    let body = fetch(&url, false)?;
-    if custom {
-        update_feed::parse_release(&body, true, no_lan)
-    } else {
-        update_feed::github_release(&body, no_lan, super::open_source_url(), fetch)
-    }
+
+    let repository = super::open_source_url();
+    let folder = crate::lanzou_update::DEFAULT_SHARE_URL;
+    fetch_manifest(folder, fetch)
+        .and_then(|body| update_feed::lanzou_release(&body, no_lan, repository))
+        .or_else(|folder_error| {
+            github_api()
+                .and_then(|url| fetch(&url, false))
+                .and_then(|body| update_feed::github_release(&body, no_lan, repository, fetch))
+                .map(|mut release| {
+                    if let Some(asset) = release.installer.as_mut() {
+                        if asset.mirror_url.as_deref() == Some(folder) {
+                            asset.mirror_url = None;
+                        }
+                    }
+                    release
+                })
+                .map_err(|github_error| {
+                    format!("蓝奏检查失败（{folder_error}），GitHub 检查也失败（{github_error}）。")
+                })
+        })
 }
 
 fn system_curl() -> Result<PathBuf, String> {
@@ -751,7 +777,7 @@ mod tests {
         }
     }
     #[test]
-    fn updater_source_defaults_to_official_release_and_preserves_custom_source() {
+    fn updater_source_defaults_to_automatic_and_preserves_custom_source() {
         let root = temp_root();
         let path = root.join("update_source.json");
         assert!(read_source(&path).unwrap().manifest_url.is_empty());
@@ -765,6 +791,158 @@ mod tests {
         fs::remove_file(path).unwrap();
         fs::remove_dir(root).unwrap();
     }
+    fn folder_manifest() -> serde_json::Value {
+        let installer = |suffix: &str| {
+            let name = format!("zsclip-v1.0.99-setup{suffix}.exe");
+            serde_json::json!({
+                "url": format!("https://github.com/qiu7824/zsclip/releases/download/1.0.99/{name}"),
+                "file_name": name, "size": 4096, "sha256": asset(&synthetic_pe()).sha256,
+            })
+        };
+        serde_json::json!({
+            "format":"zsclip-update-v1", "version":"1.0.99", "notes":"更新说明",
+            "page_url":"https://github.com/qiu7824/zsclip/releases/tag/1.0.99",
+            "windows_x64": installer(""), "windows_x64_no_lan": installer("-no-lan"),
+        })
+    }
+
+    fn public_entry(name: &str) -> Vec<u8> {
+        serde_json::json!({"code":200,"list":[{"fileList":[{"fileName":name,"fileId":123}]}]})
+            .to_string()
+            .into_bytes()
+    }
+
+    #[test]
+    fn updater_default_checks_and_downloads_both_variants_without_github() {
+        for (no_lan, suffix) in [(false, ""), (true, "-no-lan")] {
+            let name = format!("zsclip-v1.0.99-setup{suffix}.exe");
+            let release = check_with(&UpdateSource::default(), no_lan, &mut |url, post| {
+                assert!(url.starts_with("https://apix.ilanzou.com/"));
+                if post {
+                    Ok(public_entry(crate::lanzou_update::MANIFEST_NAME))
+                } else {
+                    Ok(folder_manifest().to_string().into_bytes())
+                }
+            })
+            .unwrap();
+            assert_eq!(release.version, "1.0.99");
+            assert_eq!(release.notes, "更新说明");
+            let asset = release.installer.unwrap();
+            assert_eq!(asset.file_name.as_deref(), Some(name.as_str()));
+            assert_eq!(
+                asset.mirror_url.as_deref(),
+                Some(crate::lanzou_update::DEFAULT_SHARE_URL)
+            );
+            assert!(asset.url.ends_with(&format!("/1.0.99/{name}")));
+            let root = temp_root();
+            let path = root.join("installer.part");
+            download_asset(
+                &asset,
+                &path,
+                &mut |url, post| {
+                    assert!(post && url.starts_with("https://apix.ilanzou.com/"));
+                    Ok(public_entry(&name))
+                },
+                &mut |url, file| {
+                    assert!(url.starts_with("https://apix.ilanzou.com/"));
+                    fs::write(file, synthetic_pe()).map_err(|error| error.to_string())
+                },
+            )
+            .unwrap();
+            fs::remove_file(path).unwrap();
+            fs::remove_dir(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn updater_unavailable_or_invalid_folder_falls_back_to_official_check() {
+        let mut wrong_edition = folder_manifest();
+        wrong_edition["windows_x64"] = wrong_edition["windows_x64_no_lan"].clone();
+        let mut foreign = folder_manifest();
+        foreign["windows_x64"]["url"] = serde_json::json!("https://example.com/setup.exe");
+        let mut different_tag = folder_manifest();
+        different_tag["version"] = serde_json::json!("1.0.100");
+        let mut missing = folder_manifest();
+        missing["windows_x64"] = serde_json::Value::Null;
+        for manifest in [
+            None,
+            Some(wrong_edition),
+            Some(foreign),
+            Some(different_tag),
+            Some(missing),
+        ] {
+            let mut github_checks = 0;
+            let release = check_with(&UpdateSource::default(), false, &mut |url, post| {
+                if url == github_api()? {
+                    github_checks += 1;
+                    assert!(!post);
+                    return Ok(serde_json::json!({
+                        "tag_name":"1.0.14", "html_url":"https://github.com/qiu7824/zsclip/releases/tag/1.0.14",
+                        "assets":[{"name":"zsclip-v1.0.14-setup.exe","size":4096,
+                            "browser_download_url":"https://github.com/qiu7824/zsclip/releases/download/1.0.14/zsclip-v1.0.14-setup.exe",
+                            "digest":format!("sha256:{}", "ab".repeat(32))}]
+                    }).to_string().into_bytes());
+                }
+                let body = manifest.as_ref().ok_or("folder offline")?;
+                Ok(if post { public_entry(crate::lanzou_update::MANIFEST_NAME) } else { body.to_string().into_bytes() })
+            }).unwrap();
+            assert_eq!(github_checks, 1);
+            assert_eq!(release.version, "1.0.14");
+            assert_eq!(release.installer.unwrap().sha256, "ab".repeat(32));
+        }
+    }
+
+    #[test]
+    fn updater_explicit_source_failure_stays_local_and_both_default_failures_are_reported() {
+        let source = UpdateSource {
+            manifest_url: "https://example.com/manifest.json".into(),
+        };
+        let error = check_with(&source, false, &mut |url, _| {
+            assert_eq!(url, source.manifest_url);
+            Err("custom offline".into())
+        })
+        .unwrap_err();
+        assert_eq!(error, "custom offline");
+        let error = check_with(&UpdateSource::default(), false, &mut |_, post| {
+            Err(if post {
+                "folder offline"
+            } else {
+                "release offline"
+            }
+            .into())
+        })
+        .unwrap_err();
+        assert!(error.contains("folder offline") && error.contains("release offline"));
+    }
+
+    #[test]
+    #[ignore = "Read the public ZSClip folder and verify both installers without executing them"]
+    fn updater_live_lanzou_manifest_and_installers() {
+        let folder = crate::lanzou_update::DEFAULT_SHARE_URL;
+        let body = fetch_manifest(folder, &mut public_fetch).unwrap();
+        for no_lan in [false, true] {
+            let release =
+                update_feed::lanzou_release(&body, no_lan, super::super::open_source_url())
+                    .unwrap();
+            let asset = release.installer.unwrap();
+            let name = asset.file_name.as_deref().unwrap();
+            let url = crate::lanzou_update::resolve_file(folder, name, &mut public_fetch).unwrap();
+            let root = temp_root();
+            let part = root.join("mirror.part");
+            let result = download_file(&url, &part, asset.size, &mut |_| {})
+                .and_then(|()| update_feed::verify_installer(&part, &asset));
+            if part.exists() {
+                fs::remove_file(part).unwrap();
+            }
+            fs::remove_dir(root).unwrap();
+            result.unwrap();
+            println!(
+                "Verified {name}, {} bytes, SHA-256 {}",
+                asset.size, asset.sha256
+            );
+        }
+    }
+
     #[test]
     fn updater_damaged_source_can_be_replaced_with_a_valid_source() {
         let root = temp_root();

@@ -1021,19 +1021,18 @@ fn parse_time_filter(raw: &str, date_context: SearchDateContext) -> Option<Searc
 fn tokenize_search_query(query: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
-    let mut quote: Option<char> = None;
-    for ch in query.chars() {
-        if let Some(active) = quote {
-            if ch == active {
-                quote = None;
-            } else {
-                current.push(ch);
-            }
-            continue;
-        }
+    let mut chars = query.chars();
+    while let Some(ch) = chars.next() {
         match ch {
-            '"' | '\'' => {
-                quote = Some(ch);
+            // Quotes group a whole term or a filter value. Keep apostrophes
+            // inside words and unmatched quotes as literal clipboard content.
+            '"' | '\'' if current.is_empty() || current.ends_with([':', '：']) => {
+                if let Some((value, rest)) = chars.as_str().split_once(ch) {
+                    current.push_str(value);
+                    chars = rest.chars();
+                } else {
+                    current.push(ch);
+                }
             }
             c if c.is_whitespace() => {
                 if !current.trim().is_empty() {
@@ -1055,13 +1054,15 @@ fn prefixed_search_value<'a>(
     ascii_prefix: &str,
     cn_prefixes: &[&str],
 ) -> Option<&'a str> {
-    let lower = token.to_lowercase();
     let ascii_key = ascii_prefix.trim_end_matches(':');
-    for separator in ["::", ":", "：：", "："] {
-        let candidate = format!("{ascii_key}{separator}");
-        if let Some(value) = lower.strip_prefix(&candidate) {
-            let start = token.len().saturating_sub(value.len());
-            return Some(&token[start..]);
+    // Unicode case conversion can change the byte length of the value.
+    // Only compare the ASCII key, then slice the original token.
+    if token.get(..ascii_key.len()).is_some_and(|key| key.eq_ignore_ascii_case(ascii_key)) {
+        let rest = &token[ascii_key.len()..];
+        for separator in ["::", ":", "：：", "："] {
+            if let Some(value) = rest.strip_prefix(separator) {
+                return Some(value);
+            }
         }
     }
     for prefix in cn_prefixes {
@@ -2682,6 +2683,7 @@ pub(crate) enum MainTextRole {
     SegmentPhrases,
     EmptyLoading,
     EmptyError,
+    EmptySearch,
     EmptyGroup,
     EmptyRecords,
     EmptyPhrases,
@@ -2908,6 +2910,7 @@ pub(crate) struct MainScrollUpdate {
 pub(crate) enum MainEmptyStateKind {
     Loading,
     Error,
+    NoMatches,
     Group,
     Records,
     Phrases,
@@ -3406,6 +3409,10 @@ impl MainUiLayout {
     }
 
     pub(crate) fn search_rect(&self) -> UiRect {
+        if self.search_top >= self.title_h {
+            return UiRect::new(self.search_left, self.search_top,
+                self.search_left + self.search_w, self.search_top + self.search_h);
+        }
         let search_button = self.title_button_rect("search");
         let control_gap = (self.btn_gap * 4).max(self.btn_gap);
         let right = (self.search_left + self.search_w).min(search_button.left - control_gap);
@@ -3415,6 +3422,15 @@ impl MainUiLayout {
             right.max(self.search_left + 20),
             self.search_top + self.search_h,
         )
+    }
+
+    pub(crate) fn with_bottom_search(mut self) -> Self {
+        let bottom = self.list_y + self.list_h;
+        self.search_left = self.list_x;
+        self.search_w = self.list_w;
+        self.search_top = bottom - self.search_h;
+        self.list_h = (self.search_top - self.list_pad - self.list_y).max(1);
+        self
     }
 
     pub(crate) fn search_host_plan(&self, visible: bool) -> MainSearchHostPlan {
@@ -3703,6 +3719,7 @@ impl MainUiLayout {
             let role = match input.empty_state {
                 MainEmptyStateKind::Loading => MainTextRole::EmptyLoading,
                 MainEmptyStateKind::Error => MainTextRole::EmptyError,
+                MainEmptyStateKind::NoMatches => MainTextRole::EmptySearch,
                 MainEmptyStateKind::Group => MainTextRole::EmptyGroup,
                 MainEmptyStateKind::Records => MainTextRole::EmptyRecords,
                 MainEmptyStateKind::Phrases => MainTextRole::EmptyPhrases,
@@ -6327,6 +6344,17 @@ mod tests {
         assert_eq!(time, Some(SearchTimeFilter::RecentDays(14)));
         assert_eq!(app.as_deref(), Some("微信"));
         assert_eq!(near, None);
+    }
+
+    #[test]
+    fn search_quotes_and_unicode_filter_values_preserve_token_boundaries() {
+        let (terms, _, app, near) =
+            parse_search_query("APP：İstanbul O'Reilly '中文 关键词' near::İ");
+        assert_eq!(terms, ["o'reilly", "中文 关键词"]);
+        assert_eq!(app.as_deref(), Some("i\u{307}stanbul"));
+        assert_eq!(near.as_deref(), Some("i\u{307}"));
+        assert_eq!(parse_search_query("'").0, ["'"]);
+        assert_eq!(parse_search_query("应用：'Visual Studio' 合同").2.as_deref(), Some("visual studio"));
     }
 
     #[test]

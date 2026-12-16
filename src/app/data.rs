@@ -12,6 +12,18 @@ struct ItemsPageLoadTask {
     reset: bool,
 }
 
+impl ItemsPageLoadTask {
+    fn page_size(&self) -> usize {
+        // Return the visible matches early. Continuation pages use the normal
+        // batch size and the same (pinned, id) cursor, without a result cap.
+        if self.reset && !self.query.search_text.is_empty() && self.query.near_query.is_none() {
+            64
+        } else {
+            ITEMS_PAGE_SIZE
+        }
+    }
+}
+
 #[derive(Default)]
 struct ItemsPageLoadQueue {
     pending: VecDeque<ItemsPageLoadTask>,
@@ -903,9 +915,11 @@ fn items_page_query_sql(
         format!("id, kind, {} AS preview, CASE WHEN kind='files' THEN text_data ELSE NULL END AS text_data, COALESCE(source_app, '') as source_app, file_paths, image_path, image_width, image_height, pinned, group_id, COALESCE(created_at, '') as created_at, phrase_title", crate::db_runtime::CLIP_LIST_PREVIEW_SQL)
     };
     let category_filter = if query.manual_tab_id.is_some() { "category IN (0,1)" } else { "category=?" };
+    let phrases = query.category == 1 && query.manual_tab_id.is_none();
+    let order = if phrases { "COALESCE(phrase_order, id)" } else { "id" };
     let mut sql = if near_query.is_some() {
         format!(
-                "WITH base AS (SELECT {select_columns}, ROW_NUMBER() OVER (ORDER BY pinned DESC, id DESC) AS rn FROM items WHERE (kind NOT IN ('text','phrase') OR (zsclip_is_protected(COALESCE(NULLIF(text_data, ''), preview, ''))=0 AND zsclip_is_protected_html(rich_text_html)=0 AND zsclip_is_protected(phrase_title)=0)) AND {category_filter}"
+                "WITH base AS (SELECT {select_columns}, phrase_order, ROW_NUMBER() OVER (ORDER BY pinned DESC, {order} DESC) AS rn FROM items WHERE (kind NOT IN ('text','phrase') OR (zsclip_is_protected(COALESCE(NULLIF(text_data, ''), preview, ''))=0 AND zsclip_is_protected_html(rich_text_html)=0 AND zsclip_is_protected(phrase_title)=0)) AND {category_filter}"
             )
     } else {
         format!("SELECT {select_columns} FROM items WHERE {category_filter}")
@@ -937,26 +951,14 @@ fn items_page_query_sql(
     }
 
     for term in search_terms {
-        let like = crate::db_runtime::search_like_pattern(&term);
-        sql.push_str(
-                " AND (LOWER(preview) LIKE ? ESCAPE '\\' \
-                 OR LOWER(COALESCE(source_app, '')) LIKE ? ESCAPE '\\' \
-                 OR LOWER(COALESCE(file_paths, text_data, '')) LIKE ? ESCAPE '\\' \
-                 OR LOWER(phrase_title) LIKE ? ESCAPE '\\'",
-            );
-        bind_values.push(SqlValue::from(like.clone()));
-        bind_values.push(SqlValue::from(like.clone()));
-        bind_values.push(SqlValue::from(like.clone()));
-        bind_values.push(SqlValue::from(like.clone()));
-        if crate::db_runtime::search_term_can_match_display_date(&term) {
-            sql.push_str(" OR strftime('%m-%d %H:%M', datetime(created_at, 'localtime')) LIKE ? ESCAPE '\\'");
-            bind_values.push(SqlValue::from(like));
-        }
-        sql.push(')');
+        sql.push_str(" AND ");
+        crate::db_runtime::append_search_match(
+            &mut sql, &mut bind_values, &term, "COALESCE(file_paths, text_data)",
+        );
     }
 
     if let Some(app_value) = app_filter {
-        sql.push_str(" AND LOWER(COALESCE(source_app, '')) LIKE ? ESCAPE '\\'");
+        sql.push_str(" AND source_app LIKE ? ESCAPE '\\'");
         bind_values.push(SqlValue::from(crate::db_runtime::search_like_pattern(&app_value)));
     }
 
@@ -980,27 +982,27 @@ fn items_page_query_sql(
 
     let is_near_query = near_query.is_some();
     if let Some(near_value) = near_query {
-        let like = crate::db_runtime::search_like_pattern(&near_value);
+        sql.push_str("), hits AS (SELECT rn FROM base WHERE ");
+        crate::db_runtime::append_search_match(
+            &mut sql, &mut bind_values, &near_value, "COALESCE(file_paths, text_data)",
+        );
+        // Expand just the seven positions per hit instead of range-joining
+        // every hit against the full history. IN merges overlapping windows.
         sql.push_str(
-                "), hits AS (SELECT rn FROM base WHERE LOWER(preview) LIKE ? ESCAPE '\\' \
-                 OR LOWER(COALESCE(source_app, '')) LIKE ? ESCAPE '\\' \
-                 OR LOWER(COALESCE(file_paths, text_data, '')) LIKE ? ESCAPE '\\' \
-                 OR LOWER(phrase_title) LIKE ? ESCAPE '\\' \
-                 OR LOWER(COALESCE(strftime('%m-%d %H:%M', datetime(created_at, 'localtime')), '')) LIKE ? ESCAPE '\\'), \
-                 near_rows AS (SELECT DISTINCT base.rn FROM base JOIN hits ON base.rn BETWEEN hits.rn - 3 AND hits.rn + 3) \
+                "), offsets(n) AS (VALUES(-3),(-2),(-1),(0),(1),(2),(3)) \
                  SELECT id, kind, preview, text_data, source_app, file_paths, image_path, image_width, image_height, pinned, group_id, created_at, phrase_title \
-                 FROM base WHERE rn IN (SELECT rn FROM near_rows)",
+                 FROM base WHERE rn IN (SELECT rn + n FROM hits CROSS JOIN offsets)",
             );
-        bind_values.push(SqlValue::from(like.clone()));
-        bind_values.push(SqlValue::from(like.clone()));
-        bind_values.push(SqlValue::from(like.clone()));
-        bind_values.push(SqlValue::from(like.clone()));
-        bind_values.push(SqlValue::from(like));
     }
 
     if let Some(cursor) = cursor {
         let pinned = if cursor.pinned { 1_i64 } else { 0_i64 };
-        sql.push_str(" AND (pinned < ? OR (pinned = ? AND id < ?))");
+        if phrases {
+            sql.push_str(" AND (pinned < ? OR (pinned = ? AND COALESCE(phrase_order, id) <
+                (SELECT COALESCE(phrase_order, id) FROM items WHERE id=?)))");
+        } else {
+            sql.push_str(" AND (pinned < ? OR (pinned = ? AND id < ?))");
+        }
         bind_values.push(SqlValue::from(pinned));
         bind_values.push(SqlValue::from(pinned));
         bind_values.push(SqlValue::from(cursor.id));
@@ -1009,7 +1011,7 @@ fn items_page_query_sql(
     if !is_near_query {
         sql.push_str(" AND (kind NOT IN ('text','phrase') OR (zsclip_is_protected(COALESCE(NULLIF(text_data, ''), preview, ''))=0 AND zsclip_is_protected_html(rich_text_html)=0 AND zsclip_is_protected(phrase_title)=0))");
     }
-    sql.push_str(" ORDER BY pinned DESC, id DESC LIMIT ?");
+    sql.push_str(&format!(" ORDER BY pinned DESC, {order} DESC LIMIT ?"));
     bind_values.push(SqlValue::from(limit.max(1) as i64 + 1));
 
     (sql, bind_values)
@@ -1165,7 +1167,7 @@ fn run_items_page_load_worker() {
                     task.request_seq,
                     &task.query,
                     task.cursor,
-                    ITEMS_PAGE_SIZE,
+                    task.page_size(),
                 )
             })
             .unwrap_or(Ok(None));
@@ -1974,6 +1976,53 @@ pub(super) fn db_item_text(item_id: i64) -> rusqlite::Result<String> {
             [item_id],
             |row| row.get(0),
         )
+    })
+}
+
+pub(super) fn db_create_phrase(group: i64, title: &str, body: &str) -> Result<i64, String> {
+    let title = crate::app_core::normalize_phrase_title(title)?;
+    if body.trim().is_empty() {
+        return Err("请输入短语正文".into());
+    }
+    with_db(|db| {
+        let changed = db.execute(
+            "INSERT INTO items(category,kind,preview,text_data,phrase_title,group_id)
+             SELECT 1,'phrase',substr(?1,1,120),?1,?2,?3
+             WHERE NOT zsclip_is_protected(?1) AND NOT zsclip_is_protected(?2)
+             AND (?3=0 OR EXISTS(SELECT 1 FROM clip_groups WHERE id=?3 AND category=1))",
+            params![body, title, group],
+        )?;
+        if changed == 0 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+        Ok(db.last_insert_rowid())
+    }).map_err(|_| "短语受保护、分组已变更或保存失败".to_string())
+}
+
+/// Rotate existing positions, never record IDs. An old page, a move across
+/// pin boundaries, or a concurrent group change cancels the entire operation.
+pub(super) fn db_move_phrase(ids: &[i64], down: bool, group: i64, pinned: bool) -> rusqlite::Result<()> {
+    if ids.len() < 2 { return Err(rusqlite::Error::InvalidQuery); }
+    with_db_mut(|conn| {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut keys = Vec::with_capacity(ids.len());
+        {
+            let mut read = tx.prepare("SELECT COALESCE(phrase_order,id) FROM items
+                WHERE id=?1 AND category=1 AND group_id=?2 AND pinned=?3")?;
+            for id in ids {
+                let key: i64 = read.query_row(params![id, group, pinned], |row| row.get(0))?;
+                if keys.last().is_some_and(|previous| *previous <= key) {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+                keys.push(key);
+            }
+        }
+        if down { keys.rotate_right(1); } else { keys.rotate_left(1); }
+        {
+            let mut write = tx.prepare("UPDATE items SET phrase_order=?1 WHERE id=?2 AND category=1")?;
+            for (id, key) in ids.iter().zip(keys) {
+                write.execute(params![key, id])?;
+            }
+        }
+        tx.commit()
     })
 }
 

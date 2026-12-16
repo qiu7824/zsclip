@@ -113,6 +113,9 @@ pub(super) unsafe fn show_row_menu(
         }
     }
     entries.extend(super::main_customization::tag_row_menu_entries(state));
+    if super::phrase_tools::active(state) {
+        entries.insert(0, super::phrase_tools::new_entry());
+    }
     if state.settings.phrase_titles_enabled && current_kind == ClipKind::Phrase && selected_count <= 1 {
         entries.insert(0, NativePopupMenuEntry::Command {
             id: super::main_row_commands::RENAME_PHRASE_COMMAND,

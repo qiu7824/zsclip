@@ -11,7 +11,7 @@ pub(super) const APPEARANCE_PREVIEW_H: i32 = 92;
 /// card, border and shadow toggles show their effect against the list frame.
 pub(super) unsafe fn draw_settings_appearance_preview(st: &SettingsWndState, dc: HDC, scroll_y: i32, theme: Theme) {
     let sec = SettingsFormSectionLayout::new(SettingsPage::Appearance.index(), 0, 138);
-    let top = sec.row_y(5) - scroll_y;
+    let top = sec.row_y(6) - scroll_y;
     let frame = RECT { left: sec.left(), top, right: sec.left() + sec.full_w(),
         bottom: top + settings_scale(APPEARANCE_PREVIEW_H) };
     draw_round_rect(dc as _, &frame, theme.surface, theme.stroke, settings_scale(8));
@@ -48,6 +48,7 @@ pub(super) unsafe fn settings_create_appearance_page(hwnd: HWND, st: &mut Settin
     let b = SettingsPageBuilder { hwnd, page, font: st.ui_font };
     let sec = b.section(0, 138);
     st.chk_dark_mode = settings_page_toggle(&b, st, &sec, 0, "深色模式", IDC_SET_DARK_MODE);
+    settings_page_toggle(&b, st, &sec, 5, "跟随系统深浅色", crate::win_system_params::IDC_SET_FOLLOW_THEME);
     let label = content_font_size_label(st.draft.content_font_size);
     st.cb_content_font_size = settings_page_dropdown(&b, st, &sec, 1, "内容字号：", &label, IDC_SET_CONTENT_FONT_SIZE);
     settings_page_toggle(&b, st, &sec, 2, "卡片模式", IDC_SET_CARD_VIEW);
@@ -76,7 +77,8 @@ pub(super) unsafe fn settings_create_appearance_page(hwnd: HWND, st: &mut Settin
     st.chk_auto_hide_on_blur = settings_page_toggle(&b, st, &behavior, 0, "点击外部自动隐藏", IDC_SET_AUTOHIDE_BLUR);
     st.chk_edge_hide = settings_page_toggle(&b, st, &behavior, 1, "贴边自动隐藏", IDC_SET_EDGEHIDE);
     st.chk_click_hide = settings_page_toggle(&b, st, &behavior, 2, "粘贴后隐藏主窗口", IDC_SET_CLICK_HIDE);
-    st.chk_persistent_search = settings_page_toggle(&b, st, &behavior, 3, "常驻搜索框", IDC_SET_PERSIST_SEARCH);
+    st.chk_persistent_search = settings_page_toggle(&b, st, &behavior, 3, "常驻底部搜索栏", IDC_SET_PERSIST_SEARCH);
+    settings_page_toggle(&b, st, &behavior, 4, "呼出面板后直接搜索", crate::win_system_params::IDC_SET_DIRECT_SEARCH);
     let position = b.section(3, 138);
     settings_create_window_position_controls(st, &b, position);
     st.ui.mark_built(page);

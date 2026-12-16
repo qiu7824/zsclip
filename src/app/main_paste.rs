@@ -544,6 +544,10 @@ pub(super) unsafe fn can_send_ctrl_v_to_target(state: &AppState, target: HWND) -
     if !identity_host.is_foreground(target) {
         return false;
     }
+    if identity_host.class_name(target).eq_ignore_ascii_case("RegEdit_RegEdit") {
+        let edit = WindowsPasteTargetHost::new().focused_control(target);
+        return !edit.is_null() && platform_window::class_name(edit).to_ascii_lowercase().ends_with("edit");
+    }
     if vv_is_qq_wps_process(&window_process_name(target)) {
         return true;
     }

@@ -11,12 +11,33 @@ use std::ptr::null;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     Graphics::Gdi::DEFAULT_GUI_FONT,
-    UI::WindowsAndMessaging::{ES_AUTOHSCROLL, WM_SETFONT, WS_CHILD, WS_TABSTOP},
+    UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+    UI::WindowsAndMessaging::{
+        ES_AUTOHSCROLL, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_NCDESTROY,
+        WM_SETFONT, WS_CHILD, WS_TABSTOP,
+    },
 };
 
 const MAIN_SEARCH_EM_SETMARGINS: u32 = 0x00D3;
 const MAIN_SEARCH_EC_LEFTMARGIN: usize = 0x0001;
 const MAIN_SEARCH_EC_RIGHTMARGIN: usize = 0x0002;
+
+// IMEs can send composition notifications directly to EDIT without passing
+// through GetMessage. Observe both sent and posted messages at the control.
+unsafe extern "system" fn search_edit_proc(
+    edit: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, id: usize, owner: usize,
+) -> isize {
+    if msg == WM_IME_STARTCOMPOSITION {
+        super::main_search::search_composition_changed(owner as HWND, edit, true);
+    } else if msg == WM_NCDESTROY {
+        RemoveWindowSubclass(edit, Some(search_edit_proc), id);
+    }
+    let result = DefSubclassProc(edit, msg, wparam, lparam);
+    if msg == WM_IME_ENDCOMPOSITION {
+        super::main_search::search_composition_changed(owner as HWND, edit, false);
+    }
+    result
+}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct WindowsMainSearchControlHost;
@@ -74,6 +95,10 @@ impl NativeMainSearchControlHost for WindowsMainSearchControlHost {
             null(),
         );
         if hwnd.is_null() {
+            return NativeMainSearchControlPresentation::Failed;
+        }
+        if unsafe { SetWindowSubclass(hwnd, Some(search_edit_proc), 1, request.owner as usize) } == 0 {
+            platform_window::destroy(hwnd);
             return NativeMainSearchControlPresentation::Failed;
         }
         platform_window::set_visible(hwnd, request.visible);

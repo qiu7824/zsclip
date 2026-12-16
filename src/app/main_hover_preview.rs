@@ -152,6 +152,7 @@ pub(super) unsafe fn apply_hover_preview_result(hwnd: HWND, value: LPARAM) {
     let mut completion = HoverResultCompletion { window: hwnd as isize, token: result.request.token, displayed: false };
     if state.app_data_generation != result.request.generation
         || state.search_results_pending()
+        || state.phrase_drag.is_some()
         || !state.settings.hover_preview
         || state.edge_hidden
         || state.settings.content_font_size() != result.request.font_size
@@ -263,7 +264,7 @@ pub(super) unsafe fn hover_preview_blocked_at_point(state: &AppState, x: i32, y:
 }
 
 unsafe fn refresh_hover_preview(hwnd: HWND, state: &mut AppState, x: i32, y: i32) {
-    if !state.settings.hover_preview || state.edge_hidden || state.search_results_pending() {
+    if !state.settings.hover_preview || state.edge_hidden || state.search_results_pending() || state.phrase_drag.is_some() {
         hide_hover_preview();
         return;
     }
@@ -336,13 +337,9 @@ pub(super) unsafe fn handle_mouse_leave_main(hwnd: HWND) {
         apply_main_hover_target(state, transition.next);
     }
     hide_hover_preview();
-    if state.settings.edge_auto_hide && !state.edge_hidden && !vv_popup_menu_active() {
-        if let Some(pt) = platform_input::cursor_pos() {
-            if edge_window_scope_contains_point(hwnd, pt) {
-                ensure_mouse_leave_tracking(hwnd);
-            }
-        }
-    }
+    // Moving into the child EDIT counts as leaving its parent. Re-arming
+    // TrackMouseEvent here would immediately post another WM_MOUSELEAVE.
+    // Parent WM_MOUSEMOVE resumes tracking, and edge docking has its own timer.
     if transition.changed {
         platform_gdi::invalidate_rect(hwnd, null(), 0);
     }

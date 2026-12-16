@@ -18,7 +18,7 @@ impl SettingsAppEffectBaseline {
             grouping_enabled: app.settings.grouping_enabled,
             auto_start: app.settings.auto_start,
             tray_icon_enabled: app.settings.tray_icon_enabled,
-            dark_mode_enabled: app.settings.dark_mode_enabled,
+            dark_mode_enabled: platform_appearance::is_dark_mode(),
             hotkey: format!(
                 "{}+{}+{}",
                 app.settings.hotkey_enabled, app.settings.hotkey_mod, app.settings.hotkey_key
