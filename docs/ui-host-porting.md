@@ -2,9 +2,9 @@
 
 ZSUI is the shared Rust UI logic and native-host contract being extracted from ZSClip.
 This document describes the minimum UI host surfaces and primitives a non-Windows frontend must provide.
-The same contract is intended for macOS AppKit/SwiftUI and future Linux GTK4/libadwaita hosts.
-`src/windows_win32_adapter.rs` names the current Windows Win32/GDI adapter boundary, including native message loop, GDI renderer/text layout, Win32 controls, clipboard, status item, menus, dialogs, IME, window identity, paste target and window hosts.
-`src/macos_appkit_adapter.rs` maps the current ZSUI/macOS host contract to named AppKit/SwiftUI adapter bindings and widget roles, while `src/macos_native_host.rs` is the target-only AppKit launcher that uses `objc2`, `objc2-app-kit` and `objc2-foundation` to create `NSApplication` / `NSWindow` and enter the AppKit event loop.
+The same contract is intended for macOS AppKit and Linux GTK4 hosts.
+`src/windows_win32_adapter.rs` names the current Windows Win32/GDI adapter boundary, including native message loop, ZSUI buffered rendering with DirectWrite text and GDI fallback, Win32 controls, clipboard, status item, menus, dialogs, IME, window identity, paste target and window hosts.
+`src/macos_appkit_adapter.rs` maps the current ZSUI/macOS host contract to named AppKit adapter bindings and widget roles, while `src/macos_native_host.rs` is the target-only AppKit launcher that uses `objc2`, `objc2-app-kit` and `objc2-foundation` to create `NSApplication` / `NSWindow` and enter the AppKit event loop.
 Linux now has an initial code-level scaffold in `src/linux_app.rs`; it consumes the shared lifecycle, command queue, main host execution plan count, clipboard operations, semantic style resolution, native control mapping, text layout, status/menu entries, popup/menu requests, transient-window requests, IME anchor queries, dialog requests, shell-open requests, window-identity queries, paste-target requests, text-caret anchor queries, file/text/edit dialog requests, mail-merge window requests, renderer commands, main-window/search host requests, settings-window host request, settings control specs, settings dropdown requests, shared non-host protocol summaries and host-surface summaries.
 `src/linux_gtk_adapter.rs` is the next boundary layer: it maps the current ZSUI/Linux host contract to named GTK/libadwaita adapter bindings and widget roles, including the shared main execution plan bridge, while `src/linux_native_host.rs` is the target-only GTK launcher that uses `gtk4::Application` / `gtk4::ApplicationWindow` and enters the GTK event loop.
 The product program owns features and data; ZSUI converts product state into platform-neutral UI models and host requests, while each platform backend translates those requests into native UI and desktop APIs.
@@ -310,6 +310,7 @@ component abstraction must provide these primitives with native drawing APIs:
 | `layout_runs` | Break text into drawable runs inside model-provided bounds. |
 | `fill_rect` | Fill a rectangle with a platform-native brush/color. |
 | `stroke_rect` | Stroke a rectangle outline. |
+| `stroke_arc` | Stroke an arc using start and sweep angles in degrees. |
 | `draw_text` | Draw a `TextRun` with a resolved `TextStyle`. |
 | `push_clip` | Push a clipping rectangle before nested drawing. |
 | `pop_clip` | Restore the previous clipping state. |

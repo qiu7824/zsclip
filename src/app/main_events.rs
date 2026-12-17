@@ -323,6 +323,7 @@ pub(super) unsafe fn handle_main_timer_task(hwnd: HWND, task: MainTimerTask) {
             let ptr = get_state_ptr(hwnd);
             if !ptr.is_null() {
                 let state = &mut *ptr;
+                let previous = state.scroll_fade_alpha;
                 if state.hover_scroll {
                     state.scroll_fade_alpha = 255;
                 } else {
@@ -335,7 +336,15 @@ pub(super) unsafe fn handle_main_timer_task(hwnd: HWND, task: MainTimerTask) {
                         );
                     }
                 }
-                repaint_main_window(hwnd, false);
+                // A stationary thumb needs no painting. Erase the time hint once
+                // when its timer expires, even if the thumb has already faded.
+                if !scroll_time_hint_visible(state) && state.scroll_date_hint_until.take().is_some() {
+                    repaint_main_window(hwnd, false);
+                } else if previous != state.scroll_fade_alpha {
+                    if let Some(track) = state.layout().scrollbar_track_rect(state.visible_count()) {
+                        super::main_window_host::repaint_main_window_area(hwnd, Some(track.inflate(2, 2)), false);
+                    }
+                }
             }
         }
         MainTimerTask::EdgeAutoHide => handle_edge_auto_hide_tick(hwnd),

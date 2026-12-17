@@ -1,5 +1,4 @@
 use super::prelude::*;
-use windows_sys::Win32::Graphics::Gdi::{HBITMAP, HGDIOBJ};
 
 const WM_PRINT_MSG: u32 = 0x0317;
 const PRF_NONCLIENT_FLAG: isize = 0x0002;
@@ -52,43 +51,6 @@ unsafe fn draw_owner_draw_button_into(hwnd: HWND, control: HWND, dc: HDC, width:
         dis.CtlID as usize,
         &dis as *const DRAWITEMSTRUCT as isize,
     );
-}
-
-/// Off-screen surface for one WM_PAINT: the frame (cards plus child controls)
-/// is composed here and reaches the screen in a single blit, so scrolling never
-/// shows the blank background or cards without their controls.
-struct SettingsBackBuffer {
-    dc: HDC,
-    bitmap: HBITMAP,
-    previous: HGDIOBJ,
-}
-
-impl SettingsBackBuffer {
-    unsafe fn new(target: HDC, width: i32, height: i32) -> Option<Self> {
-        let dc = platform_gdi::create_compatible_dc(target);
-        if dc.is_null() {
-            return None;
-        }
-        let bitmap = platform_gdi::create_compatible_bitmap(target, width.max(1), height.max(1));
-        if bitmap.is_null() {
-            platform_gdi::delete_dc(dc);
-            return None;
-        }
-        let previous = platform_gdi::select_object(dc, bitmap as _);
-        Some(Self {
-            dc,
-            bitmap,
-            previous,
-        })
-    }
-}
-
-impl Drop for SettingsBackBuffer {
-    fn drop(&mut self) {
-        platform_gdi::select_object(self.dc, self.previous);
-        platform_gdi::delete_object(self.bitmap as _);
-        platform_gdi::delete_dc(self.dc);
-    }
 }
 
 fn intersect_rects(a: &RECT, b: &RECT) -> Option<RECT> {
@@ -182,7 +144,7 @@ pub(super) unsafe fn paint_settings_window(hwnd: HWND) {
     }
     let paint_dpi = settings_window_layout_dpi(hwnd);
     set_settings_ui_dpi(paint_dpi);
-    crate::win_system_ui::set_paint_dpi_override(paint_dpi);
+    let _dpi = crate::win_system_ui::PaintDpiGuard::new(paint_dpi);
     let theme = Theme::default();
     let rc = platform_window::client_rect(hwnd).unwrap_or_else(|| zeroed());
     let paint_rc = if ps.rcPaint.right > ps.rcPaint.left && ps.rcPaint.bottom > ps.rcPaint.top {
@@ -190,9 +152,15 @@ pub(super) unsafe fn paint_settings_window(hwnd: HWND) {
     } else {
         rc
     };
-    let back_buffer = SettingsBackBuffer::new(hdc, rc.right - rc.left, rc.bottom - rc.top);
-    let memdc = back_buffer.as_ref().map_or(hdc, |buffer| buffer.dc);
-
+    // Move ownership out during WM_PRINT to keep nested child paints isolated.
+    let mut buffer = st_ptr.as_mut().map(|st| std::mem::take(&mut st.paint_buffer)).unwrap_or_default();
+    let back_buffer = buffer.ensure(hdc, rc.right - rc.left, rc.bottom - rc.top);
+    let memdc = back_buffer.unwrap_or(hdc);
+    let renderer = back_buffer.map(|_| buffer.bind_renderer(paint_dpi));
+    let frame_dc = platform_gdi::save_dc(memdc);
+    if frame_dc != 0 {
+        platform_gdi::intersect_clip_rect(memdc, paint_rc.left, paint_rc.top, paint_rc.right, paint_rc.bottom);
+    }
     let bg = platform_gdi::create_solid_brush(theme.bg);
     platform_gdi::fill_rect(memdc, &paint_rc, bg);
     platform_gdi::delete_object(bg as _);
@@ -318,7 +286,12 @@ pub(super) unsafe fn paint_settings_window(hwnd: HWND) {
             paint_rc.top,
         );
     }
-    drop(back_buffer);
-    crate::win_system_ui::clear_paint_dpi_override();
+    if frame_dc != 0 { platform_gdi::restore_dc(memdc, frame_dc); }
+    drop(renderer);
+    if !st_ptr.is_null() && platform_window::user_data(hwnd) == st_ptr as isize
+        && !platform_window::is_minimized(hwnd)
+    {
+        (*st_ptr).paint_buffer = buffer;
+    }
     platform_gdi::end_paint(hwnd, &ps);
 }

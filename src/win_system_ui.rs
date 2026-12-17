@@ -7,6 +7,7 @@ pub(crate) use crate::app_core::{
 };
 use crate::i18n::translate;
 use crate::platform::gdi as platform_gdi;
+use crate::platform::ui_renderer::{self, TextSize};
 use crate::platform::string::to_wide;
 use crate::platform::system_parameters as platform_system_parameters;
 pub use crate::settings_model::SettingsPage;
@@ -197,6 +198,10 @@ pub(crate) unsafe fn draw_translated_text_line(
     flags_extra: u32,
 ) {
     let translated = translate(text);
+    if flags_extra == 0 && ui_renderer::draw_text(
+        hdc, translated.as_ref(), *rc, color, TextSize::Logical(size), weight,
+        center, resolve_ui_font_family(family), false,
+    ) { return; }
     platform_gdi::set_bk_mode(hdc as _, transparent_mode);
     platform_gdi::set_text_color(hdc as _, color);
     let font = create_scaled_font_for_hdc(hdc, family, size, weight);
@@ -235,6 +240,10 @@ pub(crate) unsafe fn draw_translated_text_line_px(
     flags_extra: u32,
 ) {
     let translated = translate(text);
+    if flags_extra == 0 && ui_renderer::draw_text(
+        hdc, translated.as_ref(), *rc, color, TextSize::Pixels(pixel_size), weight,
+        center, resolve_ui_font_family(family), false,
+    ) { return; }
     platform_gdi::set_bk_mode(hdc as _, transparent_mode);
     platform_gdi::set_text_color(hdc as _, color);
     let created_font = create_font_px(family, pixel_size, weight);
@@ -275,6 +284,10 @@ pub(crate) unsafe fn draw_translated_text_block(
     flags_extra: u32,
 ) {
     let translated = translate(text);
+    if flags_extra == 0 && ui_renderer::draw_text(
+        hdc, translated.as_ref(), *rc, color, TextSize::Logical(size), weight,
+        false, resolve_ui_font_family(family), true,
+    ) { return; }
     platform_gdi::set_bk_mode(hdc as _, transparent_mode);
     platform_gdi::set_text_color(hdc as _, color);
     let font = create_scaled_font_for_hdc(hdc, family, size, weight);

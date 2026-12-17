@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::platform::gdi as platform_gdi;
 use crate::platform::gdiplus;
@@ -63,7 +63,7 @@ impl Drop for IconSurface {
     }
 }
 
-static DARK_ICON_CACHE: OnceLock<Mutex<HashMap<(isize, i32, i32, u8), Vec<u32>>>> = OnceLock::new();
+static DARK_ICON_CACHE: OnceLock<Mutex<HashMap<(isize, i32, i32, u8), Arc<[u32]>>>> = OnceLock::new();
 
 #[cfg(test)]
 mod resource_tests {
@@ -95,6 +95,7 @@ mod resource_tests {
 }
 
 pub(crate) fn release_idle_memory() {
+    crate::shell::release_paint_icons();
     if let Some(cache) = DARK_ICON_CACHE.get() {
         if let Ok(mut cache) = cache.lock() {
             cache.clear();
@@ -401,6 +402,7 @@ pub unsafe fn draw_icon_tinted_soft(
             {
                 cache.clear();
             }
+            let derived: Arc<[u32]> = derived.into();
             cache.insert((icon, w, h, soften), derived.clone());
             derived
         }

@@ -406,6 +406,7 @@ pub(crate) struct AppState {
     pub(crate) window_user_resized: bool,
     pub(crate) paint_buffer: platform_gdi::PaintBuffer,
     pub(crate) row_layout_cache: std::cell::RefCell<super::state_runtime::RowLayoutCache>,
+    pub(super) category_view: std::cell::RefCell<Option<std::rc::Rc<super::main_customization::CategoryView>>>,
     pub(crate) active_category_id: String,
     pub(crate) down_quick_action: Option<(i64, crate::app_core::customization::QuickRowAction)>,
     pub(crate) hover_quick_action: Option<(i64, crate::app_core::customization::QuickRowAction)>,
@@ -419,6 +420,7 @@ pub(crate) struct AppState {
     pub(crate) phrases: Vec<ClipItem>,
     pub(crate) record_groups: Vec<ClipGroup>,
     pub(crate) phrase_groups: Vec<ClipGroup>,
+    pub(super) phrase_bar: Option<super::phrase_tools::GroupBar>,
     pub(crate) tab_kind_filters: [ClipKindFilter; 2],
     pub(crate) list: ClipListState,
     pub(crate) hover_btn: &'static str,
@@ -565,6 +567,7 @@ impl Default for VvHookState {
 }
 
 const ITEM_PAYLOAD_CACHE_LIMIT: usize = 256;
+const ITEM_PAYLOAD_MAX_BYTES: usize = 16 * 1024 * 1024;
 const IMAGE_THUMB_CACHE_LIMIT: usize = 96;
 
 #[cfg(test)]
@@ -600,7 +603,7 @@ mod payload_cache_tests {
             text.id = id;
             cache.put(&text);
         }
-        assert!(cache.entries.values().map(item_payload_size).sum::<usize>() <= 32 * 1024 * 1024);
+        assert!(cache.entries.values().map(item_payload_size).sum::<usize>() <= ITEM_PAYLOAD_MAX_BYTES);
         assert!(cache.entries.len() < 5);
         assert!(cache.entries.contains_key(&12));
         assert!(!cache.entries.contains_key(&1));
@@ -654,7 +657,7 @@ impl ItemPayloadCache {
         } else {
             0
         };
-        if item_payload_size(item).saturating_sub(discarded_image_bytes) > 32 * 1024 * 1024 {
+        if item_payload_size(item).saturating_sub(discarded_image_bytes) > ITEM_PAYLOAD_MAX_BYTES {
             self.remove(id);
             return;
         }
@@ -682,7 +685,7 @@ impl ItemPayloadCache {
         self.entries.insert(id, cached);
         self.touch(id);
         while self.order.len() > ITEM_PAYLOAD_CACHE_LIMIT
-            || self.entries.values().map(item_payload_size).sum::<usize>() > 32 * 1024 * 1024
+            || self.entries.values().map(item_payload_size).sum::<usize>() > ITEM_PAYLOAD_MAX_BYTES
         {
             if let Some(evicted) = self.order.pop_front() {
                 self.entries.remove(&evicted);
@@ -708,6 +711,7 @@ fn item_payload_size(item: &ClipItem) -> usize {
             .as_ref()
             .map(|bytes| bytes.capacity())
             .unwrap_or(0)
+        + item.phrase_title.capacity()
         + item.preview.capacity()
         + item.source_app.capacity()
         + item.created_at.capacity()
@@ -722,52 +726,20 @@ fn item_payload_size(item: &ClipItem) -> usize {
             .unwrap_or(0)
 }
 
-#[derive(Default)]
-pub(super) struct ImageThumbnailCache {
-    entries: HashMap<i64, ImageThumbnail>,
-    order: VecDeque<i64>,
+pub(super) struct ImageThumbnailCache(zsui::ZsImageFrameCache<i64>);
+
+impl Default for ImageThumbnailCache {
+    fn default() -> Self {
+        Self(zsui::ZsImageFrameCache::with_limits(8 * 1024 * 1024, IMAGE_THUMB_CACHE_LIMIT))
+    }
 }
 
 impl ImageThumbnailCache {
-    pub(super) fn clear(&mut self) {
-        self.entries.clear();
-        self.order.clear();
-    }
-
-    pub(super) fn remove(&mut self, id: i64) {
-        self.entries.remove(&id);
-        self.order.retain(|cached| *cached != id);
-    }
-
-    pub(super) fn get(&mut self, id: i64) -> Option<ImageThumbnail> {
-        let image = self.entries.get(&id).cloned()?;
-        self.touch(id);
-        Some(image)
-    }
-
+    pub(super) fn clear(&mut self) { self.0.clear(); }
+    pub(super) fn remove(&mut self, id: i64) { self.0.remove(&id); }
+    pub(super) fn get(&mut self, id: i64) -> Option<ImageThumbnail> { self.0.get(&id) }
     pub(super) fn put(&mut self, id: i64, image: ImageThumbnail) {
-        if id <= 0 {
-            return;
-        }
-        self.entries.insert(id, image);
-        self.touch(id);
-        while self.order.len() > IMAGE_THUMB_CACHE_LIMIT
-            || self
-                .entries
-                .values()
-                .map(|image| image.bytes.len())
-                .sum::<usize>()
-                > 24 * 1024 * 1024
-        {
-            if let Some(evicted) = self.order.pop_front() {
-                self.entries.remove(&evicted);
-            }
-        }
-    }
-
-    fn touch(&mut self, id: i64) {
-        self.order.retain(|cached| *cached != id);
-        self.order.push_back(id);
+        if id > 0 { self.0.insert(id, image); }
     }
 }
 
@@ -960,6 +932,7 @@ impl AppState {
             window_user_resized: false,
             paint_buffer: platform_gdi::PaintBuffer::default(),
             row_layout_cache: std::cell::RefCell::new(Default::default()),
+            category_view: Default::default(),
             active_category_id: String::new(),
             down_quick_action: None,
             hover_quick_action: None,
@@ -973,6 +946,7 @@ impl AppState {
             phrases: Vec::new(),
             record_groups: Vec::new(),
             phrase_groups: Vec::new(),
+            phrase_bar: None,
             tab_kind_filters: [ClipKindFilter::All, ClipKindFilter::All],
             list: ClipListState {
                 search_on: settings.persistent_search_box || settings.direct_search,

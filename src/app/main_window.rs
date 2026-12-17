@@ -198,6 +198,7 @@ pub(super) unsafe fn handle_main_window_size(hwnd: HWND, _size: UiSize, minimize
     if !ptr.is_null() {
         let state = &mut *ptr;
         if minimized || !window_counts_as_visible_for_memory_reclaim(hwnd) {
+            state.phrase_bar = None;
             state.paint_buffer.clear();
             state.row_layout_cache.get_mut().clear();
         }
@@ -316,7 +317,11 @@ pub(super) unsafe fn handle_main_lifecycle_event(hwnd: HWND, event: LifecycleEve
         if !ptr.is_null() && (*ptr).phrase_drag.take().is_some() {
             release_main_pointer(hwnd);
         }
-        if !ptr.is_null() {(*ptr).paint_buffer.clear();(*ptr).row_layout_cache.get_mut().clear();}
+        if let Some(state) = ptr.as_mut() {
+            state.phrase_bar = None;
+            state.paint_buffer.clear();
+            state.row_layout_cache.get_mut().clear();
+        }
     }
     let ptr = get_state_ptr(hwnd);
     if !ptr.is_null() {

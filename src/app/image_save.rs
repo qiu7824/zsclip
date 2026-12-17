@@ -82,7 +82,7 @@ mod tests {
         let mut reader = png::Decoder::new(std::io::Cursor::new(png))
             .read_info()
             .unwrap();
-        let mut output = vec![0; reader.output_buffer_size()];
+        let mut output = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut output).unwrap();
         assert_eq!((info.width, info.height), (2, 1));
         assert_eq!(&output[..info.buffer_size()], &source);

@@ -9,7 +9,7 @@ on:
       version:
         description: "Release version to build"
         required: false
-        default: "1.0.14"
+        default: "1.0.15"
       publish_existing_tag:
         description: "Retry packaging an existing, unpublished tag using the workflow on main"
         type: boolean

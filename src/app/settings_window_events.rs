@@ -52,6 +52,7 @@ pub(super) unsafe fn handle_settings_window_size(
 ) -> LRESULT {
     let st_ptr = platform_window::user_data(hwnd) as *mut SettingsWndState;
     if !st_ptr.is_null() && minimized {
+        (*st_ptr).paint_buffer.clear();
         (*st_ptr).restoring_from_minimize = true;
         cancel_settings_scroll_frame(hwnd, &mut *st_ptr);
         cancel_settings_scroll_drag(hwnd, &mut *st_ptr);

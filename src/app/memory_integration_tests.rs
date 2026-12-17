@@ -210,7 +210,7 @@ fn collapsed_edge_peek_reclaims_cached_content_and_drops_late_thumbnails() {
         fixture.main_state.image_thumb_loading.insert(91002);
         let ready=Box::new(crate::app_core::ImageThumbReadyResult{item_id:91002,
             app_data_generation:fixture.main_state.app_data_generation,
-            image:Some(crate::app_core::ImageThumbnail{bytes:vec![0,0,255,255],width:1,height:1})});
+            image:Some(crate::app_core::ImageThumbnail::from_rgba8(zsui::ZsImageFrameId::new(1), 1, 1, vec![0,0,255,255]).unwrap())});
         assert!(post_boxed_message(fixture.main as isize,WM_IMAGE_THUMB_READY,0,ready));
         pump_for(Duration::from_millis(30));
         assert!(fixture.main_state.image_thumb_cache.get(91002).is_none());
@@ -372,6 +372,34 @@ unsafe fn memory_sample() -> MemorySample {
 }
 
 #[test]
+#[ignore = "Measures peak private commit of a single 4K preview in a fresh test process"]
+fn png_preview_peak_memory() {
+    use std::io::Write;
+    let dir = std::path::PathBuf::from(std::env::var_os("ZSCLIP_TEST_TEMP_ROOT").unwrap());
+    let path = dir.join("thumbnail-4k.png");
+    {
+        let mut encoder = png::Encoder::new(std::fs::File::create(&path).unwrap(), 3840, 2160);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder.write_header().unwrap();
+        let mut stream = writer.stream_writer().unwrap();
+        let row = [40, 90, 160, 255].repeat(3840);
+        for _ in 0..2160 { stream.write_all(&row).unwrap(); }
+        stream.finish().unwrap();
+        writer.finish().unwrap();
+    }
+    let before = unsafe { memory_sample() };
+    let start = Instant::now();
+    let frame = super::data::load_preview_frame(1, path.to_str(), super::data::PreviewBounds::new(160, 160)).unwrap();
+    let after = unsafe { memory_sample() };
+    assert_eq!((frame.width(), frame.height()), (160, 90));
+    eprintln!("preview_4k peak_commit={} before_commit={} peak_working_set={} elapsed_ms={}",
+        after.peak_pagefile, before.private_commit, after.peak_working_set, start.elapsed().as_millis());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 #[ignore = "Isolated profile; paints an off-screen native fixture and measures resize cache reuse and hidden release"]
 fn resize_paint_cache_reuses_resources_and_releases_while_peer_is_visible() {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess,GetGuiResources,GR_GDIOBJECTS};
@@ -474,6 +502,66 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         return super::settings_window::settings_wnd_proc(hwnd, msg, wp, lp);
     }
     platform_window::default_window_proc(hwnd, msg, wp, lp)
+}
+
+#[test]
+#[ignore = "Off-screen phrase panel with synthetic data and no clipboard interaction"]
+fn phrase_panel_and_partial_repaint_match_the_full_frame() {
+    let output = std::path::PathBuf::from(std::env::var_os("ZSCLIP_TEST_TEMP_ROOT").unwrap());
+    crate::db_runtime::with_test_db(|| unsafe {
+        let mut fixture = Fixture::new();
+        let hwnd = fixture.main;
+        let state = &mut fixture.main_state;
+        state.settings.clipboard_capture_enabled = false;
+        state.ui_dpi = 96;
+        state.tab_index = 1;
+        state.active_category_id = state.settings.category_tabs[1].id.clone();
+        state.phrases = (1..=15).map(|id| {
+            let mut item = cached_item();
+            item.kind = ClipKind::Phrase;
+            item.id = id;
+            item.preview = format!("常用短语 {id} · 工作记录");
+            item
+        }).collect();
+        state.list.apply_visible_len(15);
+        platform_window::set_pos(hwnd, null_mut(), -16000, -16000, 300, 570, SWP_NOACTIVATE | SWP_NOZORDER);
+        platform_window::show_no_activate(hwnd);
+        for grouped in [false, true] {
+            state.settings.grouping_enabled = grouped;
+            state.phrase_groups = (1..=6).map(|id| ClipGroup {
+                id, category: 1, name: format!("分组 {id}"),
+            }).collect();
+            platform_appearance::set_dark_mode_enabled(grouped);
+            state.theme = Theme::default();
+            state.hover_idx = -1;
+            let layout = state.layout();
+            assert_eq!(layout.list_y, if grouped { 104 } else { 70 });
+            repaint_main_window(hwnd, false);
+            super::main_renderer::paint_main_window(hwnd);
+            assert_eq!(state.phrase_bar.is_some(), grouped);
+            let row = layout.row_rect(1, 15, 0).unwrap();
+            state.hover_idx = 1;
+            super::main_window_host::repaint_main_window_area(hwnd, Some(row), false);
+            super::main_renderer::paint_main_window(hwnd);
+            let partial = state.paint_buffer.snapshot_rgba(300, 570).unwrap();
+            repaint_main_window(hwnd, false);
+            super::main_renderer::paint_main_window(hwnd);
+            let full = state.paint_buffer.snapshot_rgba(300, 570).unwrap();
+            let diff = partial.iter().zip(&full).filter(|(a, b)| a != b).count();
+            assert_eq!(diff, 0, "hover redraw differs from full frame");
+            let path = output.join(if grouped { "phrases-groups.png" } else { "phrases.png" });
+            let mut png = png::Encoder::new(std::fs::File::create(path).unwrap(), 300, 570);
+            png.set_color(png::ColorType::Rgba);
+            png.set_depth(png::BitDepth::Eight);
+            let mut writer = png.write_header().unwrap();
+            writer.write_image_data(&full).unwrap();
+            writer.finish().unwrap();
+        }
+        platform_window::hide(hwnd);
+        handle_main_lifecycle_event(hwnd, LifecycleEvent::Suspend);
+        assert!(state.phrase_bar.is_none());
+        Ok(())
+    }).unwrap();
 }
 
 #[test]
@@ -653,11 +741,7 @@ impl Fixture {
         self.main_state.payload_cache.put(&cached_item());
         self.main_state.image_thumb_cache.put(
             91001,
-            crate::app_core::ImageThumbnail {
-                bytes: vec![255, 0, 0, 255],
-                width: 1,
-                height: 1,
-            },
+            crate::app_core::ImageThumbnail::from_rgba8(zsui::ZsImageFrameId::new(1), 1, 1, vec![255, 0, 0, 255]).unwrap(),
         );
     }
     fn assert_cache_present(&mut self) {
@@ -791,11 +875,7 @@ fn hidden_reclaim_preserves_visible_surfaces_and_rearms_after_settings_and_late_
                 let payload = Box::new(crate::app_core::ImageThumbReadyResult {
                     item_id: 91002,
                     app_data_generation: fixture.main_state.app_data_generation,
-                    image: Some(crate::app_core::ImageThumbnail {
-                        bytes: vec![0, 255, 0, 255],
-                        width: 1,
-                        height: 1,
-                    }),
+                    image: Some(crate::app_core::ImageThumbnail::from_rgba8(zsui::ZsImageFrameId::new(1), 1, 1, vec![0, 255, 0, 255]).unwrap()),
                 });
                 assert!(post_boxed_message(
                     fixture.main as isize,

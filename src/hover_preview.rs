@@ -10,14 +10,14 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    app::{ensure_item_image_bytes, rich_text_preview_text, ClipItem, ClipKind},
+    app::{rich_text_preview_text, ClipItem, ClipKind},
     i18n::tr,
     platform::{
         appearance as platform_appearance, gdi as platform_gdi, monitor as platform_monitor,
         string::to_wide,
         window::{self as platform_window, post_boxed_message},
     },
-    ui::{draw_round_rect, draw_text_block, draw_text_ex, rgba_to_opaque_bgra_on_bg},
+    ui::{draw_round_rect, draw_text_block, draw_text_ex, preview_pixels},
     win_native_style::Theme,
 };
 
@@ -36,7 +36,7 @@ const WM_HOVER_IMAGE_READY: u32 = WM_APP + 41;
 struct HoverPreviewImageResult {
     item_id: i64,
     app_data_generation: u64,
-    image: Option<(Vec<u8>, usize, usize)>,
+    image: Option<zsui::ZsImageFrame>,
 }
 
 struct HoverPreviewData {
@@ -44,7 +44,7 @@ struct HoverPreviewData {
     font_size: i32,
     header: String,
     body: String,
-    image: Option<(Vec<u8>, usize, usize)>,
+    image: Option<zsui::ZsImageFrame>,
     image_shape: Option<(usize, usize)>,
     loading_item_id: i64,
     last_x: i32,
@@ -113,6 +113,8 @@ unsafe extern "system" fn preview_wnd_proc(
             let mut ps: PAINTSTRUCT = zeroed();
             let hdc = platform_gdi::begin_paint(hwnd, &mut ps);
             if !hdc.is_null() && !ptr.is_null() {
+                let dpi = crate::platform::dpi::layout_dpi_for_window(hwnd);
+                let _renderer = crate::platform::ui_renderer::PaintContext::new(hdc, dpi).bind();
                 let th = Theme::default();
                 let data = &*ptr;
                 let rc = platform_window::client_rect(hwnd).unwrap_or_else(|| zeroed());
@@ -138,8 +140,9 @@ unsafe extern "system" fn preview_wnd_proc(
                     "Segoe UI Variable Text",
                 );
 
-                if let Some((bytes, width, height)) = &data.image {
-                    let bgra = rgba_to_opaque_bgra_on_bg(bytes, th.surface);
+                if let Some(frame) = &data.image {
+                    let (width, height) = (frame.width(), frame.height());
+                    let bgra = preview_pixels(frame, th.surface);
                     let content = RECT {
                         left: 12,
                         top: 40,
@@ -148,11 +151,11 @@ unsafe extern "system" fn preview_wnd_proc(
                     };
                     let avail_w = (content.right - content.left).max(1);
                     let avail_h = (content.bottom - content.top).max(1);
-                    let scale = (avail_w as f32 / *width as f32)
-                        .min(avail_h as f32 / *height as f32)
+                    let scale = (avail_w as f32 / width as f32)
+                        .min(avail_h as f32 / height as f32)
                         .min(1.0);
-                    let dw = ((*width as f32) * scale).max(1.0) as i32;
-                    let dh = ((*height as f32) * scale).max(1.0) as i32;
+                    let dw = ((width as f32) * scale).max(1.0) as i32;
+                    let dh = ((height as f32) * scale).max(1.0) as i32;
                     let dx = content.left + (avail_w - dw) / 2;
                     let dy = content.top + (avail_h - dh) / 2;
 
@@ -162,8 +165,8 @@ unsafe extern "system" fn preview_wnd_proc(
                         dy,
                         dw,
                         dh,
-                        *width as i32,
-                        *height as i32,
+                        width as i32,
+                        height as i32,
                         &bgra,
                     );
                 } else if !data.body.is_empty() {
@@ -469,16 +472,13 @@ fn preview_bounds_near_cursor(cursor_x: i32, cursor_y: i32, width: i32, height: 
         .max_by_key(|&(_, _, w, h)| i64::from(w) * i64::from(h))
 }
 
-fn spawn_hover_image_load(hwnd: HWND, item: ClipItem) -> bool {
+fn spawn_hover_image_load(hwnd: HWND, item: ClipItem, bounds: crate::app::data::PreviewBounds) -> bool {
     let hwnd_raw = hwnd as isize;
     let generation = crate::db_runtime::current_app_data_generation();
     crate::image_preview_jobs::submit(move || {
         let image = std::panic::catch_unwind(|| {
             crate::db_runtime::with_shared_app_data_generation(generation, || {
-                ensure_item_image_bytes(&item).and_then(|(bytes, width, height)| {
-                    crate::app::data::build_image_thumbnail_rgba(&bytes, width, height, 1024)
-                        .map(|image| (image.bytes, image.width, image.height))
-                })
+                crate::app::data::load_preview_frame(item.id, item.image_path.as_deref(), bounds)
             })
             .flatten()
         })
@@ -617,7 +617,8 @@ pub(crate) unsafe fn show_hover_preview(
     let image = if item.kind == ClipKind::Image {
         if data.loading_item_id != item.id {
             data.loading_item_id = item.id;
-            if !spawn_hover_image_load(hwnd, crate::app::data::clip_item_to_summary(item)) {
+            let bounds = crate::app::data::PreviewBounds::new(w - 24, h - 52);
+            if !spawn_hover_image_load(hwnd, crate::app::data::clip_item_to_summary(item), bounds) {
                 data.loading_item_id = 0;
             }
         }

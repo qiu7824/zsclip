@@ -811,6 +811,9 @@ unsafe extern "system" fn vv_popup_wnd_proc(
                 let hdc = state.vv_popup_paint_buffer
                     .ensure(target, rc.right - rc.left, rc.bottom - rc.top)
                     .unwrap_or(target);
+                let _renderer = (hdc != target).then(|| {
+                    state.vv_popup_paint_buffer.bind_renderer(platform_dpi::layout_dpi_for_window(hwnd))
+                });
                 let layout =
                     vv_popup_layout_for_window(hwnd).with_width((rc.right - rc.left).max(1));
                 let bg = platform_gdi::create_solid_brush(th.surface);

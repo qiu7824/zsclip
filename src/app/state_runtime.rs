@@ -154,6 +154,8 @@ impl AppState {
     }
 
     pub(super) fn clear_payload_cache(&mut self) {
+        self.category_view.get_mut().take();
+        self.phrase_bar = None;
         self.paint_buffer.clear();
         self.vv_popup_paint_buffer.clear();
         self.row_layout_cache.get_mut().clear();
@@ -500,7 +502,7 @@ impl AppState {
         if self.search_on && self.settings.persistent_search_box {
             layout = layout.with_bottom_search();
         }
-        if self.tab_index == 1 && self.active_manual_tab_id().is_none() {
+        if super::phrase_tools::group_bar_visible(self) {
             let bar_height = layout.seg_h + layout.list_pad;
             layout.list_y += bar_height;
             layout.list_h = (layout.list_h - bar_height).max(1);

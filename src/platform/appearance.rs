@@ -6,34 +6,11 @@ use windows_sys::Win32::{
     System::LibraryLoader::{GetProcAddress, LoadLibraryW},
 };
 
-const HKEY_CURRENT_USER: isize = -2147483647i32 as isize;
-const KEY_READ: u32 = 0x20019;
-const REG_DWORD: u32 = 4;
 const COLOR_MODE_SYSTEM: u8 = 0;
 const COLOR_MODE_LIGHT: u8 = 1;
 const COLOR_MODE_DARK: u8 = 2;
 
 static COLOR_MODE: AtomicU8 = AtomicU8::new(COLOR_MODE_SYSTEM);
-
-#[link(name = "advapi32")]
-unsafe extern "system" {
-    fn RegOpenKeyExW(
-        hkey: isize,
-        lpsubkey: *const u16,
-        uloptions: u32,
-        samdesired: u32,
-        phkresult: *mut isize,
-    ) -> i32;
-    fn RegQueryValueExW(
-        hkey: isize,
-        lpvaluename: *const u16,
-        lpreserved: *mut u32,
-        lptype: *mut u32,
-        lpdata: *mut u8,
-        lpcbdata: *mut u32,
-    ) -> i32;
-    fn RegCloseKey(hkey: isize) -> i32;
-}
 
 #[link(name = "dwmapi")]
 unsafe extern "system" {
@@ -84,26 +61,14 @@ pub(crate) fn system_accent() -> u32 {
 }
 
 pub(crate) fn system_is_dark_mode() -> bool {
-    let key_path = wide_null("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-    let val_name = wide_null("AppsUseLightTheme");
-    unsafe {
-        let mut hkey = 0isize;
-        if RegOpenKeyExW(HKEY_CURRENT_USER, key_path.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
-            return false;
+    match zsui::windows_system_theme_mode() {
+        zsui::ZsuiThemeMode::HighContrast => {
+            let color = unsafe { windows_sys::Win32::Graphics::Gdi::GetSysColor(windows_sys::Win32::Graphics::Gdi::COLOR_WINDOW) };
+            let luminance = 299 * (color & 255) + 587 * ((color >> 8) & 255) + 114 * ((color >> 16) & 255);
+            luminance < 128_000
         }
-        let mut data = 0u32;
-        let mut data_size = 4u32;
-        let mut reg_type = 0u32;
-        let ret = RegQueryValueExW(
-            hkey,
-            val_name.as_ptr(),
-            core::ptr::null_mut(),
-            &mut reg_type,
-            &mut data as *mut u32 as *mut u8,
-            &mut data_size,
-        );
-        RegCloseKey(hkey);
-        ret == 0 && reg_type == REG_DWORD && data == 0
+        zsui::ZsuiThemeMode::Dark => true,
+        _ => false,
     }
 }
 

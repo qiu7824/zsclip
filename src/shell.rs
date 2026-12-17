@@ -47,24 +47,19 @@ pub(crate) struct UpdateCheckState {
 }
 
 static UPDATE_CHECK_STATE: OnceLock<Mutex<UpdateCheckState>> = OnceLock::new();
-static ICON_HANDLE_CACHE: OnceLock<Mutex<HashMap<(u8, i32), isize>>> = OnceLock::new();
+thread_local! {
+    // Only the painting thread borrows these handles. The application's tray
+    // and window icons have separate lifetimes and are never stored here.
+    static ICON_HANDLES: std::cell::RefCell<HashMap<(IconAssetKind, i32), zsui::WindowsWin32OwnedIcon>> =
+        std::cell::RefCell::new(HashMap::new());
+}
 static BAIDU_OCR_TOKEN_CACHE: OnceLock<Mutex<HashMap<String, (String, u64)>>> = OnceLock::new();
 static WECHAT_OCR_CALLBACK: OnceLock<(Mutex<Option<String>>, Condvar)> = OnceLock::new();
 static WECHAT_RUNTIME_DIR_CACHE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
-static ICO_SEARCH: OnceLock<Vec<u8>> = OnceLock::new();
-static ICO_SETTING: OnceLock<Vec<u8>> = OnceLock::new();
-static ICO_MIN: OnceLock<Vec<u8>> = OnceLock::new();
 static PASTE_SOUND_DEFAULT: &[u8] = include_bytes!("../assets/sounds/paste_default.wav");
 static PASTE_SOUND_SOFT: &[u8] = include_bytes!("../assets/sounds/paste_soft.wav");
 static PASTE_SOUND_BRIGHT: &[u8] = include_bytes!("../assets/sounds/paste_bright.wav");
 static EMBEDDED_WCOCR_DLL: &[u8] = include_bytes!("../assets/plugin/wcocr.dll");
-static ICO_EXIT: OnceLock<Vec<u8>> = OnceLock::new();
-static ICO_TEXT: OnceLock<Vec<u8>> = OnceLock::new();
-static ICO_IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
-static ICO_FILE: OnceLock<Vec<u8>> = OnceLock::new();
-static ICO_FOLDER: OnceLock<Vec<u8>> = OnceLock::new();
-static ICO_TOP: OnceLock<Vec<u8>> = OnceLock::new();
-static ICO_DEL: OnceLock<Vec<u8>> = OnceLock::new();
 
 fn update_check_state() -> &'static Mutex<UpdateCheckState> {
     UPDATE_CHECK_STATE.get_or_init(|| Mutex::new(UpdateCheckState::default()))
@@ -82,59 +77,29 @@ fn wechat_runtime_dir_cache() -> &'static Mutex<Option<PathBuf>> {
     WECHAT_RUNTIME_DIR_CACHE.get_or_init(|| Mutex::new(None))
 }
 
-fn icon_handle_cache() -> &'static Mutex<HashMap<(u8, i32), isize>> {
-    ICON_HANDLE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+pub(crate) fn release_paint_icons() {
+    ICON_HANDLES.with(|cache| *cache.borrow_mut() = HashMap::new());
+}
+
+// PNG entries are already complete Win32 icon resources. Select the nearest
+// adequate size directly from read-only storage instead of rebuilding ten ICOs.
+macro_rules! icon_png {
+    ($name:literal, $size:literal) => {
+        include_bytes!(concat!("../assets/icons/", $name, "/", $name, "_", $size, "x", $size, ".png")) as &[u8]
+    };
 }
 
 macro_rules! icon_png_pack {
-    ($dir:literal, $name:literal) => {
-        build_ico_from_png_entries(&[
-            (
-                16,
-                include_bytes!(concat!("../assets/icons/", $dir, "/", $name, "_16x16.png"))
-                    as &[u8],
-            ),
-            (
-                24,
-                include_bytes!(concat!("../assets/icons/", $dir, "/", $name, "_24x24.png"))
-                    as &[u8],
-            ),
-            (
-                32,
-                include_bytes!(concat!("../assets/icons/", $dir, "/", $name, "_32x32.png"))
-                    as &[u8],
-            ),
-            (
-                48,
-                include_bytes!(concat!("../assets/icons/", $dir, "/", $name, "_48x48.png"))
-                    as &[u8],
-            ),
-            (
-                64,
-                include_bytes!(concat!("../assets/icons/", $dir, "/", $name, "_64x64.png"))
-                    as &[u8],
-            ),
-            (
-                128,
-                include_bytes!(concat!(
-                    "../assets/icons/",
-                    $dir,
-                    "/",
-                    $name,
-                    "_128x128.png"
-                )) as &[u8],
-            ),
-            (
-                0,
-                include_bytes!(concat!(
-                    "../assets/icons/",
-                    $dir,
-                    "/",
-                    $name,
-                    "_256x256.png"
-                )) as &[u8],
-            ),
-        ])
+    ($name:literal, $px:expr) => {
+        match $px {
+            ..=16 => icon_png!($name, "16"),
+            ..=24 => icon_png!($name, "24"),
+            ..=32 => icon_png!($name, "32"),
+            ..=48 => icon_png!($name, "48"),
+            ..=64 => icon_png!($name, "64"),
+            ..=128 => icon_png!($name, "128"),
+            _ => icon_png!($name, "256"),
+        }
     };
 }
 
@@ -1395,87 +1360,36 @@ pub(crate) fn load_icons() -> Icons {
     }
 }
 
-fn icon_bytes_for(kind: IconAssetKind) -> &'static [u8] {
-    match kind {
-        IconAssetKind::App => ICO_APP,
-        IconAssetKind::Search => ICO_SEARCH
-            .get_or_init(|| icon_png_pack!("search", "search"))
-            .as_slice(),
-        IconAssetKind::Setting => ICO_SETTING
-            .get_or_init(|| icon_png_pack!("setting", "setting"))
-            .as_slice(),
-        IconAssetKind::Min => ICO_MIN
-            .get_or_init(|| icon_png_pack!("min", "min"))
-            .as_slice(),
-        IconAssetKind::Close => ICO_EXIT
-            .get_or_init(|| icon_png_pack!("exit", "exit"))
-            .as_slice(),
-        IconAssetKind::Text => ICO_TEXT
-            .get_or_init(|| icon_png_pack!("text", "text"))
-            .as_slice(),
-        IconAssetKind::Image => ICO_IMAGE
-            .get_or_init(|| icon_png_pack!("image", "image"))
-            .as_slice(),
-        IconAssetKind::File => ICO_FILE
-            .get_or_init(|| icon_png_pack!("file", "file"))
-            .as_slice(),
-        IconAssetKind::Folder => ICO_FOLDER
-            .get_or_init(|| icon_png_pack!("fold", "fold"))
-            .as_slice(),
-        IconAssetKind::Pin => ICO_TOP
-            .get_or_init(|| icon_png_pack!("top", "top"))
-            .as_slice(),
-        IconAssetKind::Delete => ICO_DEL
-            .get_or_init(|| icon_png_pack!("del", "del"))
-            .as_slice(),
-    }
-}
-
-fn normalize_requested_icon_size(size: i32) -> i32 {
-    size.clamp(8, 256)
-}
-
 pub(crate) unsafe fn icon_handle_for(kind: IconAssetKind, target_px: i32) -> isize {
-    let normalized = normalize_requested_icon_size(target_px);
-    if let Ok(mut cache) = icon_handle_cache().lock() {
-        if let Some(handle) = cache.get(&(kind as u8, normalized)) {
-            return *handle;
+    let px = target_px.clamp(8, 256);
+    ICON_HANDLES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(icon) = cache.get(&(kind, px)) {
+            return icon.handle() as isize;
         }
-        let handle = load_icon_from_bytes(icon_bytes_for(kind), normalized, normalized);
-        if handle != 0 {
-            cache.insert((kind as u8, normalized), handle);
+        let bytes = match kind {
+            IconAssetKind::App => ICO_APP,
+            IconAssetKind::Search => icon_png_pack!("search", px),
+            IconAssetKind::Setting => icon_png_pack!("setting", px),
+            IconAssetKind::Min => icon_png_pack!("min", px),
+            IconAssetKind::Close => icon_png_pack!("exit", px),
+            IconAssetKind::Text => icon_png_pack!("text", px),
+            IconAssetKind::Image => icon_png_pack!("image", px),
+            IconAssetKind::File => icon_png_pack!("file", px),
+            IconAssetKind::Folder => icon_png_pack!("fold", px),
+            IconAssetKind::Pin => icon_png_pack!("top", px),
+            IconAssetKind::Delete => icon_png_pack!("del", px),
+        };
+        let handle = if kind == IconAssetKind::App {
+            load_icon_from_bytes(bytes, px, px)
+        } else {
+            platform_shell::create_icon_from_resource(bytes, px, px).unwrap_or_default()
+        };
+        if let Some(owned) = zsui::WindowsWin32OwnedIcon::from_raw(handle as _) {
+            cache.insert((kind, px), owned);
         }
         handle
-    } else {
-        load_icon_from_bytes(icon_bytes_for(kind), normalized, normalized)
-    }
-}
-
-fn build_ico_from_png_entries(entries: &[(u8, &[u8])]) -> Vec<u8> {
-    let header_len = 6 + entries.len() * 16;
-    let total_data_len: usize = entries.iter().map(|(_, data)| data.len()).sum();
-    let mut out = Vec::with_capacity(header_len + total_data_len);
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-
-    let mut offset = header_len as u32;
-    for (size, data) in entries {
-        out.push(*size);
-        out.push(*size);
-        out.push(0);
-        out.push(0);
-        out.extend_from_slice(&1u16.to_le_bytes());
-        out.extend_from_slice(&32u16.to_le_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        out.extend_from_slice(&offset.to_le_bytes());
-        offset += data.len() as u32;
-    }
-
-    for (_, data) in entries {
-        out.extend_from_slice(data);
-    }
-    out
+    })
 }
 
 /// Load icon handle from ICO bytes.
@@ -1595,6 +1509,21 @@ mod tests {
             .collect::<Vec<_>>()
             .join(".");
         assert!(version_is_newer(&next, APP_VERSION));
+    }
+
+    #[test]
+    fn dpi_paint_icons_are_owned_and_released_with_the_cache() {
+        for kind in [IconAssetKind::Search, IconAssetKind::Setting, IconAssetKind::Min,
+            IconAssetKind::Close, IconAssetKind::Text, IconAssetKind::Image, IconAssetKind::File,
+            IconAssetKind::Folder, IconAssetKind::Pin, IconAssetKind::Delete] {
+            for size in [16, 20, 30, 40, 60, 96, 160] {
+                let handle = unsafe { icon_handle_for(kind, size) };
+                assert_ne!(handle, 0, "{kind:?} at {size} px");
+                assert_eq!(handle, unsafe { icon_handle_for(kind, size) });
+            }
+        }
+        crate::win_ui_render::release_idle_memory();
+        assert!(ICON_HANDLES.with(|icons| icons.borrow().is_empty()));
     }
 
     #[test]

@@ -45,10 +45,13 @@ pub(super) unsafe fn handle_mouse_move(hwnd: HWND, position: UiPoint) {
     }
     let title_buttons = main_title_button_visibility(&state.settings);
     let current_hover = main_hover_target_from_state(state);
-    let category_bar=state.category_bar();
-    let category_hover=category_bar.hit(x,y).map(|i|i as i32).unwrap_or_else(||
-        if category_bar.more.is_some_and(|r|crate::app_core::customization::contains(r,x,y)){-2}else{-1});
-    if state.hover_category!=category_hover {state.hover_category=category_hover;repaint_main_window(hwnd,false);}
+    let category_hover = if layout.segment_rect().contains(x, y) {
+        state.category_hover(x, y)
+    } else { -1 };
+    if state.hover_category != category_hover {
+        state.hover_category = category_hover;
+        super::main_window_host::repaint_main_window_area(hwnd, Some(layout.segment_rect()), false);
+    }
     if window_pin_visible(state) && pt_in_rect(x, y, &window_pin_rect(state)) {
         if state.hover_btn != "window_pin" {
             state.hover_btn = "window_pin";
@@ -136,7 +139,20 @@ pub(super) unsafe fn handle_mouse_move(hwnd: HWND, position: UiPoint) {
         }
 
         if hover.target_changed || quick_hover_changed {
-            repaint_main_window(hwnd, false);
+            let old = current_hover;
+            let new = hover.next;
+            if old.title_button != new.title_button || old.tab != new.tab
+                || old.scrollbar != new.scrollbar || old.scroll_to_top != new.scroll_to_top
+            {
+                repaint_main_window(hwnd, false);
+            } else {
+                // Only the two rows can change their background or quick actions.
+                for row in [old.row, if new.row == old.row { -1 } else { new.row }] {
+                    if let Some(rect) = layout.row_rect(row, state.visible_count(), state.scroll_y) {
+                        super::main_window_host::repaint_main_window_area(hwnd, Some(rect), false);
+                    }
+                }
+            }
         }
     }
 }

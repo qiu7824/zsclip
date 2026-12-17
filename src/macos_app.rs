@@ -1016,6 +1016,7 @@ pub(crate) struct MacosTextLayout {
 pub(crate) enum MacosRenderCommand {
     FillRect(Rect, Color),
     StrokeRect(Rect, Color, i32),
+    StrokeArc(Rect, Color, i32, i16, i16),
     DrawText(TextRun, TextStyle),
     PushClip(Rect),
     PopClip,
@@ -7556,6 +7557,10 @@ impl Renderer for MacosRenderer {
             .push(MacosRenderCommand::StrokeRect(rect, color, width));
     }
 
+    fn stroke_arc(&mut self, rect: Rect, color: Color, width: i32, start: i16, sweep: i16) {
+        self.commands.push(MacosRenderCommand::StrokeArc(rect, color, width, start, sweep));
+    }
+
     fn draw_text(&mut self, run: &TextRun, style: &TextStyle) {
         self.commands
             .push(MacosRenderCommand::DrawText(run.clone(), style.clone()));
@@ -10037,7 +10042,7 @@ mod tests {
         let plan = macos_native_host_launch_plan();
 
         assert_eq!(plan.platform_name(), "macos");
-        assert_eq!(plan.toolkit_name(), "appkit_swiftui");
+        assert_eq!(plan.toolkit_name(), "appkit");
         assert_eq!(plan.entry_point, "macos_app::run");
         assert_eq!(plan.native_application_type, "objc2_app_kit::NSApplication");
         assert_eq!(plan.native_window_type, "objc2_app_kit::NSWindow");
@@ -11337,7 +11342,7 @@ mod tests {
         assert_eq!(summary.native_style_operations, 1);
         assert_eq!(summary.native_control_mapper_operations, 1);
         assert_eq!(summary.text_layout_operations, 2);
-        assert_eq!(summary.renderer_operations, 5);
+        assert_eq!(summary.renderer_operations, 6);
         assert_eq!(summary.settings_control_operations, 11);
         assert_eq!(summary.status_item_operations, 3);
         assert_eq!(summary.native_popup_menu_operations, 1);
@@ -11552,6 +11557,7 @@ mod tests {
             hover_idx: 3,
             sel_idx: 4,
             selected_rows: vec![2, 4],
+            row_icon_start: 0,
             row_icon_kinds: vec![crate::app_core::MainIconKind::Text; 30],
             tab_index: 0,
             hover_tab: 0,

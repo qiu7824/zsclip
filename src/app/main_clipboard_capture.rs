@@ -293,28 +293,10 @@ fn prefer_screenshot_bitmap(source_app: &str, paths: &[String], has_image: bool)
 }
 
 fn decode_clipboard_png(bytes: &[u8]) -> Option<ClipboardCaptureReadPayload> {
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = decoder.read_info().ok()?;
-    let (width, height) = (reader.info().width as usize, reader.info().height as usize);
-    let pixels = width.checked_mul(height)?;
-    if width > MAX_CAPTURE_SIDE || height > MAX_CAPTURE_SIDE || pixels > MAX_CAPTURE_PIXELS {
-        return None;
-    }
-    let mut buffer = vec![0; reader.output_buffer_size()];
-    let frame = reader.next_frame(&mut buffer).ok()?;
-    if frame.width as usize != width || frame.height as usize != height { return None; }
-    let mut rgba = Vec::with_capacity(pixels * 4);
-    for pixel in buffer[..frame.buffer_size()].chunks_exact(frame.color_type.samples()) {
-        match pixel {
-            [g] => rgba.extend_from_slice(&[*g, *g, *g, 255]),
-            [g, a] => rgba.extend_from_slice(&[*g, *g, *g, *a]),
-            [r, g, b] => rgba.extend_from_slice(&[*r, *g, *b, 255]),
-            [_, _, _, _] => rgba.extend_from_slice(pixel),
-            _ => return None,
-        }
-    }
-    (rgba.len() == pixels * 4).then_some(ClipboardCaptureReadPayload::Image { bytes: rgba, width, height })
+    let (bytes, width, height) = crate::png_pixels::decode(bytes, MAX_CAPTURE_SIDE, MAX_CAPTURE_PIXELS)?;
+    Some(ClipboardCaptureReadPayload::Image {
+        bytes, width: width as usize, height: height as usize,
+    })
 }
 
 fn read_current_clipboard_image(sequence: u32) -> Option<ClipboardCaptureReadPayload> {

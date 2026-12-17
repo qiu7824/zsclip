@@ -15,7 +15,7 @@ pub(crate) const SUPPORTED_NATIVE_UI_PLATFORMS: [NativeUiPlatform; 3] = [
 
 pub(crate) const SUPPORTED_NATIVE_UI_TOOLKITS: [NativeUiToolkit; 3] = [
     NativeUiToolkit::Win32Gdi,
-    NativeUiToolkit::AppKitSwiftUI,
+    NativeUiToolkit::AppKit,
     NativeUiToolkit::Gtk4Libadwaita,
 ];
 
@@ -29,7 +29,7 @@ pub(crate) const SUPPORTED_NATIVE_UI_BACKENDS: [NativeUiBackendDescriptor; 3] = 
     },
     NativeUiBackendDescriptor {
         platform: NativeUiPlatform::Macos,
-        toolkit: NativeUiToolkit::AppKitSwiftUI,
+        toolkit: NativeUiToolkit::AppKit,
         status: NativeUiBackendStatus::NativeHostFirstPass,
         adapter_boundary: "MacosAppKitAdapterBoundary",
         module_path: "src/macos_appkit_adapter.rs",

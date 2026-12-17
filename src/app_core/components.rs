@@ -90,6 +90,7 @@ mod tests {
     impl Renderer for RecordingRenderer {
         fn fill_rect(&mut self, _rect: Rect, _color: Color) {}
         fn stroke_rect(&mut self, _rect: Rect, _color: Color, _width: i32) {}
+        fn stroke_arc(&mut self, _: Rect, _: Color, _: i32, _: i16, _: i16) {}
         fn draw_text(&mut self, run: &TextRun, _style: &TextStyle) {
             self.text.push(run.text.clone());
         }
@@ -118,6 +119,9 @@ mod tests {
     fn style() -> TextStyle {
         TextStyle {
             font_family: "Test".to_string(),
+            fallback_families: Vec::new(),
+            line_height: 0.0,
+            semantic_role: None,
             size: 14.0,
             weight: TextWeight::Regular,
             color: Color {

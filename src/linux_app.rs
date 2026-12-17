@@ -483,6 +483,7 @@ pub(crate) struct LinuxMailMergeWindowHost {
 pub(crate) enum LinuxRenderCommand {
     FillRect(Rect, Color),
     StrokeRect(Rect, Color, i32),
+    StrokeArc(Rect, Color, i32, i16, i16),
     DrawText(TextRun, TextStyle),
     PushClip(Rect),
     PopClip,
@@ -3971,6 +3972,7 @@ impl NativeStyleResolver for LinuxNativeStyleResolver {
                 b: 238,
                 a: 255,
             },
+            ColorRole::StrongStroke => Color { r: 116, g: 116, b: 116, a: 255 },
             ColorRole::Border => Color {
                 r: 209,
                 g: 209,
@@ -4012,6 +4014,9 @@ impl NativeStyleResolver for LinuxNativeStyleResolver {
                 "Sans".to_string()
             },
             size,
+            fallback_families: Vec::new(),
+            line_height: 0.0,
+            semantic_role: Some(style.role),
             weight: style.weight,
             color,
             horizontal_align: style.horizontal_align,
@@ -4614,6 +4619,10 @@ impl Renderer for LinuxRenderer {
     fn stroke_rect(&mut self, rect: Rect, color: Color, width: i32) {
         self.commands
             .push(LinuxRenderCommand::StrokeRect(rect, color, width));
+    }
+
+    fn stroke_arc(&mut self, rect: Rect, color: Color, width: i32, start: i16, sweep: i16) {
+        self.commands.push(LinuxRenderCommand::StrokeArc(rect, color, width, start, sweep));
     }
 
     fn draw_text(&mut self, run: &TextRun, style: &TextStyle) {

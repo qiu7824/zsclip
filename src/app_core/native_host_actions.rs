@@ -232,8 +232,8 @@ pub(crate) struct NativeHostSourceTabSpec {
 }
 
 impl NativeHostSourceTabSpec {
-    pub(crate) const fn zsui_tab(self) -> crate::zsui::ZsTabSpec {
-        crate::zsui::ZsTabSpec::new(self.id, self.label_source)
+    pub(crate) fn zsui_tab(self) -> crate::zsui::ZsTabSpec {
+        crate::zsui::ZsTabSpec::new(crate::zsui::ZsTabId::new(self.category as u64), self.label_source)
     }
 }
 

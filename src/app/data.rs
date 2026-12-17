@@ -737,7 +737,7 @@ pub(super) fn load_image_bytes_from_path(path: &str) -> Option<(Vec<u8>, usize, 
         return None;
     }
     let image = image::DynamicImage::from_decoder(decoder).ok()?;
-    let rgba = image.to_rgba8();
+    let rgba = image.into_rgba8();
     let (width, height) = rgba.dimensions();
     Some((rgba.into_raw(), width as usize, height as usize))
 }
@@ -774,15 +774,26 @@ pub(crate) fn ensure_item_image_bytes(item: &ClipItem) -> Option<(Vec<u8>, usize
         .and_then(load_image_bytes_from_path)
 }
 
-pub(crate) fn build_image_thumbnail_rgba(
+#[derive(Clone, Copy)]
+pub(crate) struct PreviewBounds {
+    width: u32,
+    height: u32,
+}
+
+impl PreviewBounds {
+    pub(crate) fn new(width: i32, height: i32) -> Self {
+        Self { width: width.clamp(1, 1024) as u32, height: height.clamp(1, 1024) as u32 }
+    }
+}
+
+fn build_image_thumbnail_rgba(
     bytes: &[u8],
     width: usize,
     height: usize,
-    max_side: usize,
+    bounds: PreviewBounds,
 ) -> Option<ImageThumbnail> {
     if width == 0
         || height == 0
-        || max_side == 0
         || width
             .checked_mul(height)
             .and_then(|n| n.checked_mul(4))
@@ -791,14 +802,10 @@ pub(crate) fn build_image_thumbnail_rgba(
     {
         return None;
     }
-    if width <= max_side && height <= max_side {
-        return Some(ImageThumbnail {
-            bytes: bytes.to_vec(),
-            width,
-            height,
-        });
+    if width <= bounds.width as usize && height <= bounds.height as usize {
+        return ImageThumbnail::from_rgba8(zsui::ZsImageFrameId(0), width.try_into().ok()?, height.try_into().ok()?, bytes).ok();
     }
-    let scale = (max_side as f32 / width as f32).min(max_side as f32 / height as f32);
+    let scale = (bounds.width as f32 / width as f32).min(bounds.height as f32 / height as f32);
     let out_w = ((width as f32 * scale).round() as usize).max(1);
     let out_h = ((height as f32 * scale).round() as usize).max(1);
     let mut out = vec![0u8; out_w * out_h * 4];
@@ -811,11 +818,44 @@ pub(crate) fn build_image_thumbnail_rgba(
             out[dst_idx..dst_idx + 4].copy_from_slice(&bytes[src_idx..src_idx + 4]);
         }
     }
-    Some(ImageThumbnail {
-        bytes: out,
-        width: out_w,
-        height: out_h,
-    })
+    ImageThumbnail::from_rgba8(zsui::ZsImageFrameId(0), out_w as u32, out_h as u32, out).ok()
+}
+
+// Only previews may be reduced. Paste, export and sync always use the original.
+pub(crate) fn load_preview_frame(
+    id: i64,
+    path: Option<&str>,
+    bounds: PreviewBounds,
+) -> Option<ImageThumbnail> {
+    use std::io::Read;
+    const MAX_BYTES: usize = 128 * 1024 * 1024;
+    let full = if path.is_none() { Some(db_load_item_full(id)?) } else { None };
+    if let Some(item) = &full {
+        if let Some(rgba) = &item.image_bytes {
+            return build_image_thumbnail_rgba(rgba, item.image_width, item.image_height, bounds);
+        }
+    }
+    let path = path.or_else(|| full.as_ref()?.image_path.as_deref())?;
+    let mut file = fs::File::open(path).ok()?;
+    let size = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    if size > MAX_BYTES { return None; }
+    let mut header = [0u8; 24];
+    file.read_exact(&mut header).ok()?;
+    if header.starts_with(b"\x89PNG\r\n\x1a\n") {
+        for offset in [16, 20] {
+            let side = u32::from_be_bytes(header[offset..offset + 4].try_into().ok()?);
+            if side == 0 || side > 32768 { return None; }
+        }
+        let mut png = Vec::with_capacity(size);
+        png.extend_from_slice(&header);
+        file.take((MAX_BYTES + 1 - header.len()) as u64).read_to_end(&mut png).ok()?;
+        if png.len() > MAX_BYTES { return None; }
+        return ImageThumbnail::from_png_sized(
+            zsui::ZsImageFrameId(id as u64), &png, bounds.width, bounds.height, MAX_BYTES,
+        ).ok();
+    }
+    let (bytes, width, height) = load_image_bytes_from_path(path)?;
+    build_image_thumbnail_rgba(&bytes, width, height, bounds)
 }
 
 fn spawn_image_thumbnail_load(
@@ -823,20 +863,13 @@ fn spawn_image_thumbnail_load(
     item_id: i64,
     app_data_generation: u64,
     path: Option<String>,
-    max_side: usize,
+    bounds: PreviewBounds,
 ) -> bool {
     let hwnd_raw = hwnd as isize;
     crate::image_preview_jobs::submit(move || {
         let image = std::panic::catch_unwind(|| {
             crate::db_runtime::with_shared_app_data_generation(app_data_generation, || {
-                let loaded = if let Some(path) = path.as_deref() {
-                    load_image_bytes_from_path(path)
-                } else {
-                    db_load_item_full(item_id).and_then(|item| ensure_item_image_bytes(&item))
-                };
-                loaded.and_then(|(bytes, width, height)| {
-                    build_image_thumbnail_rgba(&bytes, width, height, max_side)
-                })
+                load_preview_frame(item_id, path.as_deref(), bounds)
             })
             .flatten()
         })
@@ -855,27 +888,21 @@ fn spawn_image_thumbnail_load(
 
 pub(super) fn ensure_item_thumbnail_bytes(
     state: &mut AppState,
-    item: &ClipItem,
-    max_side: usize,
-) -> Option<(Vec<u8>, usize, usize)> {
-    if item.id > 0 {
-        if let Some(image) = state.image_thumb_cache.get(item.id) {
-            return Some((image.bytes, image.width, image.height));
-        }
+    row: usize,
+    bounds: PreviewBounds,
+) -> Option<ImageThumbnail> {
+    let id = state.active_items().get(row)?.id;
+    if id <= 0 { return None; }
+    if let Some(image) = state.image_thumb_cache.get(id) {
+        return Some(image);
     }
-    if item.id > 0
-        && !state.image_thumb_failed.contains(&item.id)
+    if !state.image_thumb_failed.contains(&id)
         && state.image_thumb_loading.len() < 2
-        && state.image_thumb_loading.insert(item.id)
+        && state.image_thumb_loading.insert(id)
     {
-        if !spawn_image_thumbnail_load(
-            state.hwnd,
-            item.id,
-            state.app_data_generation,
-            item.image_path.clone(),
-            max_side,
-        ) {
-            state.image_thumb_loading.remove(&item.id);
+        let path = state.active_items()[row].image_path.clone();
+        if !spawn_image_thumbnail_load(state.hwnd, id, state.app_data_generation, path, bounds) {
+            state.image_thumb_loading.remove(&id);
         }
     }
     None
@@ -2310,9 +2337,28 @@ mod tests {
     }
 
     #[test]
+    fn sized_preview_uses_shared_pixels_and_keeps_full_resolution_for_paste() {
+        let path = std::env::temp_dir().join(format!("zsclip-sized-{}.png", std::process::id()));
+        let source = [80, 40, 20, 128].repeat(512 * 256);
+        write_image_bytes_to_path(&path, &source, 512, 256).unwrap();
+        let name = path.to_str().unwrap();
+        let frame = load_preview_frame(71, Some(name), PreviewBounds::new(256, 32)).unwrap();
+        assert_eq!((frame.width(), frame.height()), (64, 32));
+        assert_eq!(frame.decoded_bytes(), 64 * 32 * 4);
+        assert_eq!(&frame.premultiplied_bgra8()[..4], &[10, 20, 40, 128]);
+        let mut cache = super::super::state::ImageThumbnailCache::default();
+        cache.put(71, frame.clone());
+        let hit = cache.get(71).unwrap();
+        assert!(std::ptr::eq(frame.premultiplied_bgra8(), hit.premultiplied_bgra8()));
+        assert_eq!(&crate::ui::preview_pixels(&frame, 0xffffff)[..4], &[137, 147, 167, 255]);
+        assert_eq!(load_image_bytes_from_path(name).unwrap(), (source, 512, 256));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn malformed_image_dimensions_do_not_panic_thumbnail_worker() {
-        assert!(build_image_thumbnail_rgba(&[0; 4], 100, 100, 96).is_none());
-        assert!(build_image_thumbnail_rgba(&[0; 4], usize::MAX, 2, 96).is_none());
+        assert!(build_image_thumbnail_rgba(&[0; 4], 100, 100, PreviewBounds::new(96, 96)).is_none());
+        assert!(build_image_thumbnail_rgba(&[0; 4], usize::MAX, 2, PreviewBounds::new(96, 96)).is_none());
     }
 
     fn page_load_task(hwnd: isize, tab: usize, request_seq: u64) -> ItemsPageLoadTask {

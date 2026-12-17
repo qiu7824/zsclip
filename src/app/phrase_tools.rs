@@ -41,7 +41,7 @@ pub(super) unsafe fn create(hwnd: HWND, state: &mut AppState) {
         initial_text: "",
         initial_size: None,
     };
-    let mut editor = WindowsEditTextDialogHost::new();
+    let editor = WindowsEditTextDialogHost::new();
     let result = if state.settings.phrase_titles_enabled {
         editor.open_phrase_editor(hwnd, request, "", &mut save)
     } else {
@@ -54,55 +54,196 @@ pub(super) unsafe fn create(hwnd: HWND, state: &mut AppState) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
-    New,
     Group(i64),
     More,
 }
 
-fn buttons(state: &AppState) -> Vec<(Action, UiRect, &str)> {
-    if !active(state) {
-        return Vec::new();
+pub(super) fn group_bar_visible(state: &AppState) -> bool {
+    active(state) && state.settings.grouping_enabled && !state.phrase_groups.is_empty()
+}
+
+const FILTER: zsui::CommandId = zsui::CommandId("phrases.filter");
+const MORE: zsui::CommandId = zsui::CommandId("phrases.more");
+
+/// One retained ZSUI view per panel. The product owns the filter and menu,
+/// while ZSUI owns column layout, hit testing and button dispatch.
+pub(super) struct GroupBar {
+    items: std::sync::Arc<[(Action, String)]>,
+    selected: i64,
+    gap: i32,
+    width: i32,
+    height: i32,
+    runtime: zsui::SharedLiveViewRuntime,
+    hits: zsui::ViewInteractionPlan,
+}
+
+impl GroupBar {
+    fn new(items: Vec<(Action, String)>, selected: i64, bounds: zsui::Rect, gap: i32) -> Self {
+        use zsui::{
+            button, live_view_runtime, memoized_by, primary_button, responsive_grid, Dp, Dpi,
+            WidgetId,
+        };
+        let items: std::sync::Arc<[_]> = items.into();
+        let entries = items.clone();
+        let height = bounds.height;
+        // A long group name must elide inside its cell instead of wrapping the bar.
+        let columns = items.len() as i32;
+        let cell = ((bounds.width - gap * (columns - 1)) / columns).max(1);
+        // The product layout has already scaled these bounds and gaps to pixels.
+        let runtime = live_view_runtime(
+            selected,
+            move |current| {
+                let buttons = entries.iter().enumerate().map(|(i, (action, label))| {
+                    let selected = *action == Action::Group(*current);
+                    let key = (i, *action, label.clone(), selected);
+                    memoized_by(
+                        WidgetId(100 + i as u64),
+                        key,
+                        move |(slot, action, label, selected)| {
+                            let control = if *selected {
+                                primary_button(label)
+                            } else {
+                                button(label)
+                            };
+                            control
+                                .id(WidgetId(1 + *slot as u64))
+                                .min_width(Dp::new(0.0))
+                                .max_width(Dp::new(cell as f32))
+                                .height(Dp::new(height as f32))
+                                .max_height(Dp::new(height as f32))
+                                .flex(1.0)
+                                .on_click(*action)
+                        },
+                    )
+                });
+                responsive_grid(Dp::new(1.0), buttons)
+                    .max_columns(entries.len())
+                    .gap(Dp::new(gap as f32))
+            },
+            |current, action, cx| match action {
+                Action::Group(id) => {
+                    if *current == id {
+                        cx.skip_rebuild();
+                    }
+                    *current = id;
+                    cx.ui_command(zsui::UiCommand::window_with_payload(
+                        FILTER,
+                        zsui::CommandPayload::ItemId(id),
+                    ));
+                }
+                Action::More => {
+                    cx.skip_rebuild();
+                    cx.ui_command(zsui::UiCommand::window(MORE));
+                }
+            },
+            bounds,
+            Dpi::standard(),
+        );
+        let hits = runtime.interaction_plan();
+        Self {
+            items,
+            selected,
+            gap,
+            width: bounds.width,
+            height,
+            runtime,
+            hits,
+        }
+    }
+
+    fn button_rect(&self, index: usize) -> Option<UiRect> {
+        let r = self
+            .hits
+            .hit_target_for_widget(zsui::WidgetId(1 + index as u64))?
+            .bounds;
+        Some(UiRect::new(r.x, r.y, r.x + r.width, r.y + r.height))
+    }
+
+    fn dispatch(&mut self, x: i32, y: i32) -> Option<(Action, UiRect)> {
+        let point = zsui::Point { x, y };
+        let target = self.hits.hit_target_at(point)?;
+        let rect = self.button_rect(target.widget.0.checked_sub(1)? as usize)?;
+        let event = self.hits.click_event_at(point)?;
+        let update = self.runtime.dispatch_event(&event);
+        let command = update.ui_commands.first()?;
+        let action = match (&command.id, &command.payload) {
+            (&FILTER, zsui::CommandPayload::ItemId(id)) => {
+                self.selected = *id;
+                self.hits = self.runtime.interaction_plan();
+                Action::Group(*id)
+            }
+            (&MORE, _) => Action::More,
+            _ => return None,
+        };
+        Some((action, rect))
+    }
+}
+
+fn group_bar(state: &mut AppState) -> Option<&mut GroupBar> {
+    if !group_bar_visible(state) {
+        state.phrase_bar = None;
+        return None;
     }
     let l = state.layout();
     let gap = l.list_pad;
-    let top = l.list_y - gap - l.seg_h;
-    let mut x = l.list_x;
-    let mut result = Vec::new();
-    let right = l.list_x + l.list_w;
-    let mut add = |action, width: i32, label| {
-        let rect = UiRect::new(x, top, (x + width).min(right), top + l.seg_h);
-        result.push((action, rect, label));
-        x += width + gap;
+    let slots = ((l.list_w + gap) / (2 * l.seg_h + gap)).clamp(2, 7) as usize;
+    let more = state.phrase_groups.len() > (slots - 1).min(5);
+    let count = state
+        .phrase_groups
+        .len()
+        .min((slots - 1 - usize::from(more)).min(5));
+    let entries = std::iter::once((Action::Group(0), tr("全部", "All")))
+        .chain(
+            state
+                .phrase_groups
+                .iter()
+                .take(count)
+                .map(|g| (Action::Group(g.id), g.name.as_str())),
+        )
+        .chain(more.then_some((Action::More, "…")));
+    let bounds = zsui::Rect {
+        x: l.list_x,
+        y: l.list_y - gap - l.seg_h,
+        width: l
+            .list_w
+            .min((count + 1 + usize::from(more)) as i32 * (4 * l.seg_h + gap) - gap),
+        height: l.seg_h,
     };
-    let step = l.seg_h;
-    add(Action::New, step * 3, tr("+ 新建短语", "+ New"));
-    if state.settings.grouping_enabled && !state.phrase_groups.is_empty() {
-        add(Action::Group(0), step * 2, tr("全部", "All"));
-        let space = (l.list_w - step * 5 - gap * 2).max(0);
-        let count = state.phrase_groups.len().min(5);
-        let overflow = space < count as i32 * (step * 2 + gap) || count < state.phrase_groups.len();
-        let usable = space - if overflow { step + gap } else { 0 };
-        let visible = count.min((usable.max(0) / (step * 2 + gap)) as usize);
-        for group in state.phrase_groups.iter().take(visible) {
-            add(
-                Action::Group(group.id),
-                (usable / visible as i32 - gap).min(step * 4),
-                &group.name,
-            );
-        }
-        if overflow {
-            add(Action::More, step, "…");
-        }
+    let selected = state.current_group_filter;
+    let reusable = state.phrase_bar.as_ref().is_some_and(|bar| {
+        bar.selected == selected
+            && bar.gap == gap
+            && bar.height == bounds.height
+            && bar.width == bounds.width
+            && bar
+                .items
+                .iter()
+                .map(|(action, label)| (*action, label.as_str()))
+                .eq(entries.clone())
+    });
+    if !reusable {
+        let items = entries
+            .map(|(action, label)| (action, label.to_string()))
+            .collect();
+        state.phrase_bar = Some(GroupBar::new(items, selected, bounds, gap));
     }
-    result
+    let bar = state.phrase_bar.as_mut()?;
+    if bar.runtime.set_surface(bounds, zsui::Dpi::standard()) {
+        bar.hits = bar.runtime.interaction_plan();
+    }
+    Some(bar)
 }
 
-pub(super) unsafe fn draw(dc: HDC, state: &AppState, theme: Theme) {
+pub(super) unsafe fn draw(dc: HDC, state: &mut AppState, theme: Theme) {
     let _dpi = crate::win_system_ui::PaintDpiGuard::new(state.ui_dpi);
-    for (action, rect, label) in buttons(state) {
-        let selected = action == Action::Group(state.current_group_filter);
+    let Some(bar) = group_bar(state) else { return };
+    for (index, (action, label)) in bar.items.iter().enumerate() {
+        let Some(rect) = bar.button_rect(index) else {
+            continue;
+        };
+        let selected = *action == Action::Group(bar.selected);
         let rect: RECT = rect.into();
         draw_round_rect(
             dc as _,
@@ -119,11 +260,7 @@ pub(super) unsafe fn draw(dc: HDC, state: &AppState, theme: Theme) {
             dc as _,
             label,
             &rect,
-            if action == Action::New {
-                theme.accent_foreground()
-            } else {
-                theme.text
-            },
+            theme.text,
             13,
             false,
             true,
@@ -133,17 +270,10 @@ pub(super) unsafe fn draw(dc: HDC, state: &AppState, theme: Theme) {
 }
 
 pub(super) unsafe fn click(hwnd: HWND, state: &mut AppState, x: i32, y: i32) -> bool {
-    let Some((action, rect, _)) = buttons(state)
-        .into_iter()
-        .find(|(_, r, _)| r.contains(x, y))
-    else {
+    let Some((action, rect)) = group_bar(state).and_then(|bar| bar.dispatch(x, y)) else {
         return false;
     };
     let group = match action {
-        Action::New => {
-            create(hwnd, state);
-            return true;
-        }
         Action::Group(id) => id,
         Action::More => {
             let groups = state.phrase_groups.clone();
@@ -234,4 +364,51 @@ pub(super) unsafe fn finish_drag(hwnd: HWND, state: &mut AppState, x: i32, y: i3
     }
     repaint_main_window(hwnd, false);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_grid_maps_visible_buttons_and_overflow_to_distinct_commands() {
+        for dpi in [96, 120, 144, 192] {
+            let scale = |v| (v * dpi + 48) / 96;
+            let rect = zsui::Rect {
+                x: scale(6),
+                y: scale(70),
+                width: scale(288),
+                height: scale(30),
+            };
+            let mut bar = GroupBar::new(
+                vec![
+                    (Action::Group(0), "All".into()),
+                    (Action::Group(27), "工作".into()),
+                    (
+                        Action::Group(35),
+                        "Personal notes with a very long name".into(),
+                    ),
+                    (Action::More, "…".into()),
+                ],
+                0,
+                rect,
+                scale(4),
+            );
+            let mut right = rect.x;
+            for i in 0..bar.items.len() {
+                let button = bar.button_rect(i).unwrap();
+                assert!(
+                    button.left >= right && button.right <= rect.x + rect.width,
+                    "dpi={dpi}, slot={i}, right={right}, button={button:?}"
+                );
+                assert_eq!((button.top, button.bottom), (rect.y, rect.y + rect.height));
+                let (action, anchor) = bar.dispatch(button.left + 1, button.top + 1).unwrap();
+                assert_eq!(action, bar.items[i].0);
+                assert_eq!(anchor, button);
+                right = button.right;
+            }
+            assert!(bar.dispatch(rect.x, rect.y - 1).is_none());
+            assert_eq!(bar.selected, 35);
+        }
+    }
 }

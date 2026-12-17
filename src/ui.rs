@@ -3,6 +3,25 @@ pub use crate::win_ui_render::{
     draw_text_block_ex, draw_text_ex, draw_text_ex_px,
 };
 
+/// Opaque previews can go straight to StretchDIBits. Only transparent frames
+/// need a temporary background composite, using the frame's premultiplied BGRA.
+pub(crate) fn preview_pixels(frame: &zsui::ZsImageFrame, bg: u32) -> std::borrow::Cow<'_, [u8]> {
+    let bytes = frame.premultiplied_bgra8();
+    if bytes.chunks_exact(4).all(|p| p[3] == 255) {
+        return std::borrow::Cow::Borrowed(bytes);
+    }
+    let mut out = bytes.to_vec();
+    let background = [(bg >> 16) & 255, (bg >> 8) & 255, bg & 255];
+    for pixel in out.chunks_exact_mut(4) {
+        let inv = 255 - u32::from(pixel[3]);
+        for i in 0..3 {
+            pixel[i] = pixel[i].saturating_add(((background[i] * inv + 127) / 255) as u8);
+        }
+        pixel[3] = 255;
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 pub fn rgba_to_opaque_bgra_on_bg(bytes: &[u8], bg: u32) -> Vec<u8> {
     if bytes.len() < 4 {
         return bytes.to_vec();

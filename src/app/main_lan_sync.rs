@@ -383,48 +383,9 @@ fn lan_image_content_signature(envelope_hash: &str, png_bytes: &[u8]) -> String 
     {
         envelope_hash.to_string()
     } else {
-        let cursor = std::io::Cursor::new(png_bytes);
-        let decoder = png::Decoder::new(cursor);
-        let mut reader = match decoder.read_info() {
-            Ok(reader) => reader,
-            Err(_) => return String::new(),
-        };
-        let output_size = reader.output_buffer_size();
-        let mut buffer = vec![0; output_size];
-        let info = match reader.next_frame(&mut buffer) {
-            Ok(info) => info,
-            Err(_) => return String::new(),
-        };
-        let bytes = &buffer[..info.buffer_size()];
-        let rgba = match info.color_type {
-            png::ColorType::Rgba => bytes.to_vec(),
-            png::ColorType::Rgb => {
-                let mut out =
-                    Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
-                for chunk in bytes.chunks_exact(3) {
-                    out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
-                }
-                out
-            }
-            png::ColorType::GrayscaleAlpha => {
-                let mut out =
-                    Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
-                for chunk in bytes.chunks_exact(2) {
-                    out.extend_from_slice(&[chunk[0], chunk[0], chunk[0], chunk[1]]);
-                }
-                out
-            }
-            png::ColorType::Grayscale => {
-                let mut out =
-                    Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
-                for value in bytes {
-                    out.extend_from_slice(&[*value, *value, *value, 255]);
-                }
-                out
-            }
-            _ => return String::new(),
-        };
-        image_content_signature(&rgba, info.width as usize, info.height as usize)
+        crate::multi_sync::decode_png_to_rgba(png_bytes)
+            .map(|(rgba, width, height)| image_content_signature(&rgba, width as usize, height as usize))
+            .unwrap_or_default()
     }
 }
 

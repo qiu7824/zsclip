@@ -57,6 +57,7 @@ mod macos_native_host;
 #[cfg(all(target_os = "windows", feature = "mail-merge"))]
 mod mail_merge_native;
 mod multi_sync;
+mod png_pixels;
 #[cfg(windows)]
 mod secret_vault;
 #[cfg(all(windows, feature = "lan-sync"))]
@@ -341,7 +342,7 @@ mod source_encoding_tests {
         assert!(macos_appkit_rs.contains("MacosAppKitAdapterBoundary"));
         assert!(macos_appkit_rs.contains("NativeUiAdapterManifest"));
         assert!(macos_appkit_rs.contains("NativeUiPlatform::Macos"));
-        assert!(macos_appkit_rs.contains("NativeUiToolkit::AppKitSwiftUI"));
+        assert!(macos_appkit_rs.contains("NativeUiToolkit::AppKit"));
         assert!(macos_native_host_rs.contains("NSApplication"));
         assert!(macos_native_host_rs.contains("NSWindow"));
         assert!(macos_native_host_rs.contains("NSWindowStyleMask::FullSizeContentView"));
@@ -758,11 +759,11 @@ mod source_encoding_tests {
         assert!(linux_rs.contains("update_native_clip_items_pinned"));
         assert!(linux_rs.contains("delete_native_clip_items"));
         assert!(
-            windows_main_renderer_rs.contains("native_host_clip_row_presentation_for_clip_item")
+            windows_main_renderer_rs.contains("native_host_clip_kind_icon_for_item")
         );
         assert!(windows_main_renderer_rs.contains("main_row_icon_kind_for_clip_presentation"));
-        assert!(windows_main_renderer_rs.contains("row_presentation.pin_badge.is_some()"));
-        assert!(windows_main_renderer_rs.contains("row_presentation.preview"));
+        assert!(windows_main_renderer_rs.contains("pinned: item.pinned"));
+        assert!(windows_main_renderer_rs.contains("&item.preview"));
         assert!(linux_native_host_rs.contains("window.present()"));
         assert!(native_host_actions_rs.contains("NativeHostClipRowPresentation"));
         assert!(native_host_actions_rs.contains("NativeHostClipKindIcon::Folder"));

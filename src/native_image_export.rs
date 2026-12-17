@@ -122,10 +122,9 @@ pub(crate) fn encode_native_item_png(item_id: i64) -> Result<Vec<u8>, String> {
         let mut reader = png::Decoder::new(Cursor::new(&bytes))
             .read_info()
             .map_err(|error| error.to_string())?;
-        if reader.output_buffer_size() > MAX_IMAGE_BYTES {
-            return Err("Image exceeds the export size limit".into());
-        }
-        let mut decoded = vec![0; reader.output_buffer_size()];
+        let size = reader.output_buffer_size().filter(|&n| n <= MAX_IMAGE_BYTES)
+            .ok_or_else(|| "Image exceeds the export size limit".to_string())?;
+        let mut decoded = vec![0; size];
         reader
             .next_frame(&mut decoded)
             .map_err(|error| error.to_string())?;
@@ -248,7 +247,7 @@ mod tests {
         let pixels = [1, 2, 3, 255, 100, 150, 200, 40];
         let png = encode_rgba_png(&pixels, 2, 1).unwrap();
         let mut decoder = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
-        let mut output = vec![0; decoder.output_buffer_size()];
+        let mut output = vec![0; decoder.output_buffer_size().unwrap()];
         let info = decoder.next_frame(&mut output).unwrap();
         assert_eq!(
             (info.width, info.height, info.color_type),
@@ -272,7 +271,7 @@ mod tests {
                 )?;
                 let png = encode_native_item_png(inserted.item_id.unwrap()).unwrap();
                 let mut decoder = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
-                let mut rgba = vec![0; decoder.output_buffer_size()];
+                let mut rgba = vec![0; decoder.output_buffer_size().unwrap()];
                 decoder.next_frame(&mut rgba).unwrap();
                 assert_eq!(rgba, [66, 77, 0, 255]);
                 Ok(())

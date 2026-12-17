@@ -42,8 +42,8 @@ fn settings_dark_pages_refresh_native_fields_and_capture_surface_colors() {
                 assert!(!platform_window::is_enabled(label));
                 let rect=platform_window::window_rect(label).unwrap();
                 let mut origin=POINT{x:rect.left,y:rect.top};platform_window::screen_to_client(hwnd,&mut origin);
-                let decoder=png::Decoder::new(std::fs::File::open(output.join("settings-dark-1-top.png")).unwrap());
-                let mut reader=decoder.read_info().unwrap();let mut pixels=vec![0;reader.output_buffer_size()];
+                let decoder=png::Decoder::new(std::io::BufReader::new(std::fs::File::open(output.join("settings-dark-1-top.png")).unwrap()));
+                let mut reader=decoder.read_info().unwrap();let mut pixels=vec![0;reader.output_buffer_size().unwrap()];
                 let info=reader.next_frame(&mut pixels).unwrap();
                 assert!(origin.x>=0&&origin.y>=0);
                 let mut brightest=0;
@@ -62,6 +62,7 @@ fn settings_dark_pages_refresh_native_fields_and_capture_surface_colors() {
             platform_gdi::invalidate_rect(hwnd,null(),0);paint_settings_window(hwnd);
             std::env::remove_var("ZSCLIP_SETTINGS_SNAPSHOT");
         }
+        assert_eq!(state.paint_buffer.allocations, 1, "unchanged settings size must reuse its surface");
         // Existing controls must change their native borders in both directions.
         let list=state.lb_groups;
         assert!(!list.is_null());
@@ -720,7 +721,7 @@ fn release_1014_minimize_discards_pending_scroll_and_restore_reuses_controls() {
 }
 
 #[test]
-fn release_1014_bottom_search_and_phrase_controls_reserve_list_space() {
+fn only_visible_phrase_groups_reserve_space_above_bottom_search() {
     let mut state = panel_state(WindowRole::Main);
     state.settings = AppSettings::default();
     for dpi in [96, 120, 144, 192] {
@@ -733,7 +734,20 @@ fn release_1014_bottom_search_and_phrase_controls_reserve_list_space() {
         state.tab_index = 1;
         let layout = state.layout();
         let search = layout.search_host_plan(true);
-        assert!(layout.list_y > original.list_y);
+        assert!(super::phrase_tools::active(&state));
+        assert!(matches!(super::phrase_tools::new_entry(), NativePopupMenuEntry::Command {
+            id: super::phrase_tools::NEW_PHRASE, enabled: true, ..
+        }));
+        assert_eq!(layout.list_y, original.list_y);
+        state.settings.grouping_enabled = true;
+        assert_eq!(state.layout().list_y, original.list_y);
+        state.phrase_groups.push(ClipGroup { id: 1, category: 1, name: "Work".into() });
+        let grouped = state.layout();
+        assert_eq!(grouped.list_y, original.list_y + layout.seg_h + layout.list_pad);
+        assert_eq!(grouped.list_y + grouped.list_h, layout.list_y + layout.list_h);
+        state.settings.grouping_enabled = false;
+        assert_eq!(state.layout().list_y, original.list_y);
+        state.phrase_groups.clear();
         assert!(layout.list_y + layout.list_h < search.outer_rect.top);
         assert_eq!(search.outer_rect.bottom, original.list_y + original.list_h);
         assert_eq!(search.outer_rect.width(), original.list_w);
@@ -1028,6 +1042,9 @@ fn custom_quick_buttons_follow_visibility_order_and_pending_query_guards() {
     assert!(state.quick_action_hit(rect.left+2,rect.top+2).is_none());
     state.search_debounce_timer=false;state.settings.quick_delete_button=false;
     assert_eq!(state.row_actions(&state.records[0]),[QuickRowAction::Edit,QuickRowAction::Pin]);
+    let previous_view = state.category_bar();
+    assert!(std::rc::Rc::ptr_eq(&previous_view, &state.category_bar()));
+    assert_eq!(previous_view.hit(260, 50), Some(1));
     state.settings.category_tabs[1].visible=false;
     assert!(state.category_bar().hit(260,50).is_none());
     let previous=state.tab_index;

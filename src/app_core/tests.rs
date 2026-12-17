@@ -45,7 +45,7 @@ fn native_host_source_tabs_are_product_specs_translated_by_platforms() {
     assert_eq!(NATIVE_HOST_SOURCE_TABS[1].category, 1);
 
     let product_tab = NATIVE_HOST_SOURCE_TABS[1].zsui_tab();
-    assert_eq!(product_tab.id, "phrases");
+    assert_eq!(product_tab.id, crate::zsui::ZsTabId::new(1));
     assert_eq!(product_tab.label, "常用短语");
     assert_eq!(native_host_source_tab_for_category(999).category, 0);
     assert_eq!(native_host_source_tab_for_category(1).id, "phrases");
@@ -1162,7 +1162,7 @@ fn user_feature_work_items_point_ai_to_app_core_and_platform_hosts() {
                 }
                 NativeUiPlatform::Macos => path.starts_with("src/macos_"),
                 NativeUiPlatform::Linux => path.starts_with("src/linux_"),
-                NativeUiPlatform::Android | NativeUiPlatform::Harmony => false,
+                NativeUiPlatform::Android => false,
             }
         })));
 
@@ -1654,8 +1654,9 @@ fn native_ui_protocol_host_statuses_track_three_platform_source_coverage() {
     assert!(windows_dynamic_source.contains("native_host_clip_row_specs"));
     assert!(windows_dynamic_source.contains("Vec<crate::app_core::NativeClipRowSpec>"));
     assert!(windows_dynamic_source.contains("NativeHostClipListItemProjection::with_metadata("));
-    assert!(windows_dynamic_source.contains("native_host_clip_row_presentation_for_clip_item("));
-    assert!(windows_dynamic_source.contains("let item = state.active_items()[i as usize].clone()"));
+    assert!(windows_dynamic_source.contains("native_host_clip_kind_icon_for_item("));
+    assert!(windows_dynamic_source.contains("let item = &state.active_items()[i as usize]"));
+    assert!(!windows_dynamic_source.contains("state.active_items()[i as usize].clone()"));
     #[cfg(feature = "vv-paste")]
     {
         let windows_vv_source = std::fs::read_to_string(root.join("src/app/vv_popup.rs"))
@@ -7175,7 +7176,7 @@ fn zsui_framework_manifest_is_single_reuse_entry_point() {
         manifest.native_toolkits,
         vec![
             NativeUiToolkit::Win32Gdi,
-            NativeUiToolkit::AppKitSwiftUI,
+            NativeUiToolkit::AppKit,
             NativeUiToolkit::Gtk4Libadwaita
         ]
     );
@@ -7197,7 +7198,7 @@ fn zsui_framework_manifest_is_single_reuse_entry_point() {
             .iter()
             .map(|toolkit| toolkit.toolkit_name())
             .collect::<Vec<_>>(),
-        vec!["win32_gdi", "appkit_swiftui", "gtk4_libadwaita"]
+        vec!["win32_gdi", "appkit", "gtk4_libadwaita"]
     );
     assert_eq!(
         manifest.native_adapter_capabilities,
@@ -7304,8 +7305,8 @@ fn zsui_framework_manifest_is_single_reuse_entry_point() {
             (
                 NativeUiPlatform::Macos,
                 "macos",
-                NativeUiToolkit::AppKitSwiftUI,
-                "appkit_swiftui",
+                NativeUiToolkit::AppKit,
+                "appkit",
                 NativeUiBackendStatus::NativeHostFirstPass,
                 "native_host_first_pass",
                 "MacosAppKitAdapterBoundary",
@@ -8061,7 +8062,7 @@ fn zsui_reuse_bootstrap_plan_combines_platform_product_and_ai_requirements() {
     );
 
     assert_eq!(macos.platform_name, "macos");
-    assert_eq!(macos.toolkit_name, "appkit_swiftui");
+    assert_eq!(macos.toolkit_name, "appkit");
     assert_eq!(macos.adapter_boundary, "MacosAppKitAdapterBoundary");
     assert!(!macos.native_runtime_ready());
     assert!(!macos.scaffolded());
@@ -8198,7 +8199,7 @@ fn native_ui_adapter_reuse_packages_report_three_platform_parity() {
             ),
             (
                 "macos",
-                "appkit_swiftui",
+                "appkit",
                 "native_host_first_pass",
                 "MacosAppKitAdapterBoundary",
                 100,
@@ -8230,7 +8231,7 @@ fn native_ui_adapter_reuse_packages_report_three_platform_parity() {
     assert_eq!(report.platform_names, vec!["windows", "macos", "linux"]);
     assert_eq!(
         report.toolkit_names,
-        vec!["win32_gdi", "appkit_swiftui", "gtk4_libadwaita"]
+        vec!["win32_gdi", "appkit", "gtk4_libadwaita"]
     );
     assert_eq!(
         report.status_names,
@@ -8409,7 +8410,7 @@ fn zsui_agent_context_summarizes_readiness_parity_and_ai_routes() {
             ),
             (
                 "macos",
-                "appkit_swiftui",
+                "appkit",
                 "native_host_first_pass",
                 "MacosAppKitAdapterBoundary",
                 "src/macos_appkit_adapter.rs"
@@ -8443,7 +8444,7 @@ fn zsui_agent_context_summarizes_readiness_parity_and_ai_routes() {
             ("windows", "win32_gdi", "native_host_integrated", true, None),
             (
                 "macos",
-                "appkit_swiftui",
+                "appkit",
                 "native_host_first_pass",
                 false,
                 None
@@ -9363,7 +9364,7 @@ fn semantic_style_keeps_native_visuals_in_platform_resolver() {
 
     assert_eq!(style.role, TextRole::Body);
     assert_eq!(style.color, ColorRole::PrimaryText);
-    assert_eq!(style.weight, TextWeight::Regular);
+    assert_eq!(style.weight, TextWeight::Automatic);
     assert_eq!(style.horizontal_align, HorizontalAlign::Start);
     assert_eq!(style.vertical_align, VerticalAlign::Center);
     assert_eq!(style.wrap, TextWrap::NoWrap);
@@ -9439,6 +9440,7 @@ fn renderer_host_operations_are_explicit_porting_contract() {
         [
             RendererHostOperation::FillRect,
             RendererHostOperation::StrokeRect,
+            RendererHostOperation::StrokeArc,
             RendererHostOperation::DrawText,
             RendererHostOperation::PushClip,
             RendererHostOperation::PopClip,
@@ -9453,6 +9455,7 @@ fn renderer_host_operations_are_explicit_porting_contract() {
         [
             "fill_rect",
             "stroke_rect",
+            "stroke_arc",
             "draw_text",
             "push_clip",
             "pop_clip"
@@ -9857,11 +9860,7 @@ fn image_paste_failures_never_execute_completion() {
 
 #[test]
 fn main_async_events_are_plain_platform_neutral_payloads() {
-    let image = ImageThumbnail {
-        bytes: vec![255, 0, 0, 255],
-        width: 1,
-        height: 1,
-    };
+    let image = ImageThumbnail::from_rgba8(crate::zsui::ZsImageFrameId::new(1), 1, 1, vec![255, 0, 0, 255]).unwrap();
     let paste = ImagePasteReadyResult {
         image: Some((vec![1, 2, 3, 4], 1, 1)),
         generation: 3,

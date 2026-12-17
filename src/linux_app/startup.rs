@@ -26,6 +26,10 @@ pub(crate) fn linux_native_host_launch_plan() -> NativeHostLaunchPlan {
         native_window_type: "gtk4::ApplicationWindow",
         real_host_module_path: "src/linux_native_host.rs",
         fallback_module_path: "src/linux_app.rs",
+        text_backend: "Pango",
+        raster_backend: "Cairo",
+        presenter_backend: "GTK4",
+        services_backend: "GTK4",
         mode,
         target_os_verification_required: true,
     }

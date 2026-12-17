@@ -3520,7 +3520,7 @@ fn windows_main_row_directory_detection_never_queries_the_file_system() {
     let directory_detection = &shell[start..end];
 
     assert!(renderer.contains("is_directory_item(item)"));
-    assert!(renderer.contains("is_directory_item(&item)"));
+    assert_eq!(renderer.matches("is_directory_item(").count(), 1, "check each visible item only once");
     for forbidden in [".is_dir()", "fs::metadata", ".exists()", ".canonicalize()"] {
         assert!(
             !directory_detection.contains(forbidden),
@@ -4451,7 +4451,9 @@ fn windows_settings_paint_composes_cards_and_controls_in_one_back_buffer() {
     let paint = settings_window_paint_source();
 
     assert!(paint.contains("let paint_rc = if ps.rcPaint.right > ps.rcPaint.left"));
-    assert!(paint.contains("SettingsBackBuffer::new(hdc"));
+    assert!(paint.contains("buffer.ensure(hdc"));
+    assert!(paint.contains("(*st_ptr).paint_buffer = buffer"));
+    assert!(paint.contains("buffer.bind_renderer(paint_dpi)"));
     assert!(!paint.contains("begin_buffered_paint("));
     assert!(!paint.contains("end_buffered_paint("));
     assert!(paint.contains("platform_gdi::fill_rect(memdc, &paint_rc, bg)"));

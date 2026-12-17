@@ -68,6 +68,7 @@ pub(crate) fn create_compatible_bitmap(dc: HDC, width: i32, height: i32) -> HBIT
 /// A reusable, bounded native paint surface; release when its window is hidden.
 #[derive(Default)]
 pub(crate) struct PaintBuffer {
+    renderer: Option<super::ui_renderer::PaintContext>,
     dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
@@ -80,7 +81,14 @@ pub(crate) struct PaintBuffer {
 impl PaintBuffer {
     pub(crate) fn ensure(&mut self, target: HDC, width: i32, height: i32) -> Option<HDC> {
         if target.is_null() || width <= 0 || height <= 0 || width > 16384 || height > 16384 { return None; }
-        if !self.dc.is_null() && width <= self.width && height <= self.height { return Some(self.dc); }
+        if !self.dc.is_null() && width <= self.width && height <= self.height {
+            // Avoid retaining a maximized bitmap for the lifetime of a compact panel.
+            let retained = i64::from(self.width) * i64::from(self.height);
+            let requested = i64::from(width) * i64::from(height);
+            if retained < 4 * requested || retained - requested < 512 * 1024 {
+                return Some(self.dc);
+            }
+        }
         let capacity_w = ((width + 127) / 128) * 128;
         let capacity_h = ((height + 127) / 128) * 128;
         let dc = create_compatible_dc(target);
@@ -97,7 +105,14 @@ impl PaintBuffer {
         #[cfg(test)] { self.allocations += 1; }
         Some(dc)
     }
+    pub(crate) fn bind_renderer(&mut self, dpi: u32) -> super::ui_renderer::PaintScope {
+        if self.renderer.as_ref().is_some_and(|context| context.dpi() != dpi) {
+            self.renderer = None;
+        }
+        self.renderer.get_or_insert_with(|| super::ui_renderer::PaintContext::new(self.dc, dpi)).bind()
+    }
     pub(crate) fn clear(&mut self) {
+        self.renderer = None;
         if !self.dc.is_null() {
             select_object(self.dc, self.previous);
             delete_object(self.bitmap as _);

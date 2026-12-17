@@ -399,39 +399,9 @@ fn png_dimensions_from_bytes(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((info.width, info.height))
 }
 
-fn decode_png_to_rgba(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
-    let cursor = std::io::Cursor::new(bytes);
-    let decoder = png::Decoder::new(cursor);
-    let mut reader = decoder.read_info().ok()?;
-    let mut buf = vec![0; reader.output_buffer_size()];
-    let info = reader.next_frame(&mut buf).ok()?;
-    let data = &buf[..info.buffer_size()];
-    let rgba = match info.color_type {
-        png::ColorType::Rgba => data.to_vec(),
-        png::ColorType::Rgb => {
-            let mut out = Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
-            for chunk in data.chunks_exact(3) {
-                out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
-            }
-            out
-        }
-        png::ColorType::GrayscaleAlpha => {
-            let mut out = Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
-            for chunk in data.chunks_exact(2) {
-                out.extend_from_slice(&[chunk[0], chunk[0], chunk[0], chunk[1]]);
-            }
-            out
-        }
-        png::ColorType::Grayscale => {
-            let mut out = Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
-            for v in data {
-                out.extend_from_slice(&[*v, *v, *v, 255]);
-            }
-            out
-        }
-        _ => return None,
-    };
-    Some((rgba, info.width, info.height))
+pub(crate) fn decode_png_to_rgba(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    // Apply the same decoded pixel budget used for local image files.
+    crate::png_pixels::decode(bytes, 32768, 128 * 1024 * 1024 / 4)
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use crate::macos_app::{MacosHostContractSummary, MacosUiHost};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MacosAppKitBackend {
-    AppKitSwiftUI,
+    AppKit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,7 +154,7 @@ pub(crate) struct MacosAppKitAdapterBoundary {
 impl MacosAppKitAdapterBoundary {
     pub(crate) fn from_contract(summary: MacosHostContractSummary) -> Self {
         Self {
-            backend: MacosAppKitBackend::AppKitSwiftUI,
+            backend: MacosAppKitBackend::AppKit,
             bindings: REQUIRED_MACOS_APPKIT_HOST_BINDINGS.to_vec(),
             main_execution_plans: summary.main_execution_plans,
             shared_non_host_protocols: summary.shared_non_host_protocols,
@@ -195,7 +195,7 @@ impl MacosAppKitAdapterBoundary {
     pub(crate) fn manifest(&self) -> NativeUiAdapterManifest {
         NativeUiAdapterManifest::new(
             NativeUiPlatform::Macos,
-            NativeUiToolkit::AppKitSwiftUI,
+            NativeUiToolkit::AppKit,
             NativeUiBackendStatus::NativeHostFirstPass,
             self.binding_count(),
             self.main_execution_plans,
@@ -211,7 +211,7 @@ impl MacosAppKitAdapterBoundary {
     pub(crate) fn adapter_binding_plan(&self) -> NativeUiAdapterBindingPlan {
         NativeUiAdapterBindingPlan::new(
             NativeUiPlatform::Macos,
-            NativeUiToolkit::AppKitSwiftUI,
+            NativeUiToolkit::AppKit,
             NativeUiBackendStatus::NativeHostFirstPass,
             "MacosAppKitAdapterBoundary",
             self.binding_names(),
@@ -236,7 +236,7 @@ mod tests {
     fn macos_appkit_adapter_boundary_covers_current_zsui_hosts() {
         let boundary = MacosAppKitAdapterBoundary::default_from_macos_contract();
 
-        assert_eq!(boundary.backend(), MacosAppKitBackend::AppKitSwiftUI);
+        assert_eq!(boundary.backend(), MacosAppKitBackend::AppKit);
         assert_eq!(
             boundary.binding_count(),
             REQUIRED_MACOS_APPKIT_HOST_BINDINGS.len()
@@ -253,7 +253,7 @@ mod tests {
             boundary.manifest(),
             NativeUiAdapterManifest::new(
                 NativeUiPlatform::Macos,
-                NativeUiToolkit::AppKitSwiftUI,
+                NativeUiToolkit::AppKit,
                 NativeUiBackendStatus::NativeHostFirstPass,
                 REQUIRED_MACOS_APPKIT_HOST_BINDINGS.len(),
                 REQUIRED_MAIN_HOST_EXECUTION_PLAN_KINDS.len(),
@@ -273,7 +273,7 @@ mod tests {
         let bootstrap = boundary.reuse_bootstrap_plan();
         assert_eq!(bootstrap.platform, NativeUiPlatform::Macos);
         assert_eq!(bootstrap.platform_name, "macos");
-        assert_eq!(bootstrap.toolkit_name, "appkit_swiftui");
+        assert_eq!(bootstrap.toolkit_name, "appkit");
         assert_eq!(bootstrap.adapter_boundary, "MacosAppKitAdapterBoundary");
         assert!(!bootstrap.native_runtime_ready());
         assert!(!bootstrap.scaffolded());
@@ -287,7 +287,7 @@ mod tests {
         );
         let binding_plan = boundary.adapter_binding_plan();
         assert_eq!(binding_plan.platform_name(), "macos");
-        assert_eq!(binding_plan.toolkit_name(), "appkit_swiftui");
+        assert_eq!(binding_plan.toolkit_name(), "appkit");
         assert_eq!(binding_plan.status_name(), "native_host_first_pass");
         assert_eq!(binding_plan.adapter_boundary, "MacosAppKitAdapterBoundary");
         assert_eq!(
@@ -299,7 +299,7 @@ mod tests {
         assert!(binding_plan.has_binding_name("core_graphics_renderer"));
         let package = boundary.reuse_package();
         assert_eq!(package.platform_name(), "macos");
-        assert_eq!(package.toolkit_name(), "appkit_swiftui");
+        assert_eq!(package.toolkit_name(), "appkit");
         assert_eq!(package.status_name(), "native_host_first_pass");
         assert_eq!(package.bootstrap.platform_name, "macos");
         assert!(package.binding_count_matches_manifest());

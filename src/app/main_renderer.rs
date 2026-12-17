@@ -45,7 +45,9 @@ pub(super) unsafe fn draw_main_paint_command(hdc: HDC, command: MainPaintCommand
     match command {
         MainPaintCommand::FillRect { rect, fill } => {
             let rect: RECT = rect.into();
-            let br = platform_gdi::create_solid_brush(main_paint_fill_color(fill, th));
+            let color = main_paint_fill_color(fill, th);
+            if crate::platform::ui_renderer::fill(hdc, rect, color) { return; }
+            let br = platform_gdi::create_solid_brush(color);
             platform_gdi::fill_rect(hdc, &rect, br);
             platform_gdi::delete_object(br as _);
         }
@@ -257,7 +259,9 @@ pub(super) unsafe fn paint_main_window(hwnd: HWND) {
         platform_gdi::end_paint(hwnd,&ps);return;
     }
     if state.edge_hidden&&state.edge_anim_until.is_none()&&!state.window_interactive_move {
-        state.paint_buffer.clear();state.row_layout_cache.get_mut().clear();
+        state.phrase_bar = None;
+        state.paint_buffer.clear();
+        state.row_layout_cache.get_mut().clear();
         let brush=platform_gdi::create_solid_brush(th.bg);platform_gdi::fill_rect(hdc,&ps.rcPaint,brush);
         platform_gdi::delete_object(brush as _);platform_gdi::end_paint(hwnd,&ps);return;
     }
@@ -275,28 +279,27 @@ pub(super) unsafe fn paint_main_window(hwnd: HWND) {
         platform_gdi::end_paint(hwnd, &ps);
         return;
     };
+    let _renderer = state.paint_buffer.bind_renderer(state.ui_dpi.max(96));
     let frame_dc = platform_gdi::save_dc(memdc);
+    let dirty = if ps.rcPaint.right > ps.rcPaint.left && ps.rcPaint.bottom > ps.rcPaint.top && frame_dc != 0 {
+        ps.rcPaint
+    } else {
+        rc_client
+    };
+    if frame_dc != 0 {
+        platform_gdi::intersect_clip_rect(memdc, dirty.left, dirty.top, dirty.right, dirty.bottom);
+    }
 
     let layout = state.layout();
     let pending = state.search_results_pending();
     let failed = state.active_load_state().error.is_some();
-    let visible_len = if failed { 0 } else { state.visible_count() };
-    let mut row_icon_kinds = vec![MainIconKind::Text; visible_len];
-    let first = layout.row_index_at_offset(state.scroll_y).max(0) as usize;
-    let end = (layout
-        .row_index_at_offset(state.scroll_y + layout.list_view_height())
-        .max(0) as usize
-        + 2)
-    .min(visible_len);
-    for i in first..end {
-        let item = &state.active_items()[i];
-        row_icon_kinds[i] = match item.kind {
-            ClipKind::Image => MainIconKind::Image,
-            ClipKind::Files if is_directory_item(item) => MainIconKind::Folder,
-            ClipKind::Files => MainIconKind::File,
-            _ => MainIconKind::Text,
-        };
-    }
+    let visible_len = if failed { 0 } else { state.visible_count().min(state.active_items().len()) };
+    let range = layout.visible_range(state.scroll_y, visible_len);
+    let row_icon_kinds = state.active_items()[range.start..range.end].iter()
+        .map(|item| main_row_icon_kind_for_clip_presentation(
+            crate::app_core::native_host_clip_kind_icon_for_item(item, is_directory_item(item)),
+        ))
+        .collect();
     let render_plan = layout.render_plan(MainRenderInput {
         client_rect: client_bounds,
         visible_len,
@@ -307,8 +310,9 @@ pub(super) unsafe fn paint_main_window(hwnd: HWND) {
         selected_rows: if pending {
             Vec::new()
         } else {
-            state.selected_rows.iter().copied().collect()
+            state.selected_rows.range(range.start as i32..range.end as i32).copied().collect()
         },
+        row_icon_start: range.start,
         row_icon_kinds,
         tab_index: state.tab_index as i32,
         hover_tab: state.hover_tab,
@@ -329,55 +333,57 @@ pub(super) unsafe fn paint_main_window(hwnd: HWND) {
     if state.search_on && pending && !failed {
         draw_round_fill(memdc as _, &search_progress_rect(&layout), th.accent, 1);
     }
-    for command in &render_plan.icon_commands {
-        if !state.settings.app_icon_visible && matches!(command.kind, MainIconKind::App) {
-            continue;
+    if dirty.top < layout.list_y {
+        for command in &render_plan.icon_commands {
+            if !state.settings.app_icon_visible && matches!(command.kind, MainIconKind::App) {
+                continue;
+            }
+            draw_main_icon_command(memdc, *command, th, state.icons.app);
         }
-        draw_main_icon_command(memdc, *command, th, state.icons.app);
-    }
 
-    if window_pin_visible(state) {
-        let pin_rect = window_pin_rect(state);
-        let pin_pressed = state.down_btn == "window_pin";
-        if state.window_pinned || pin_pressed || state.hover_btn == "window_pin" {
-            // Same inset and radius as the other title buttons' hover state.
-            let fill_rect = RECT {
-                left: pin_rect.left + 2,
-                top: pin_rect.top + 2,
-                right: pin_rect.right - 2,
-                bottom: pin_rect.bottom - 2,
-            };
-            draw_round_fill(
+        if window_pin_visible(state) {
+            let pin_rect = window_pin_rect(state);
+            let pin_pressed = state.down_btn == "window_pin";
+            if state.window_pinned || pin_pressed || state.hover_btn == "window_pin" {
+                // Same inset and radius as the other title buttons' hover state.
+                let fill_rect = RECT {
+                    left: pin_rect.left + 2,
+                    top: pin_rect.top + 2,
+                    right: pin_rect.right - 2,
+                    bottom: pin_rect.bottom - 2,
+                };
+                draw_round_fill(
+                    memdc as _,
+                    &fill_rect,
+                    if pin_pressed {
+                        th.button_pressed
+                    } else if state.window_pinned {
+                        th.nav_sel_fill
+                    } else {
+                        th.button_hover
+                    },
+                    6,
+                );
+            }
+            draw_text_ex(
                 memdc as _,
-                &fill_rect,
-                if pin_pressed {
-                    th.button_pressed
-                } else if state.window_pinned {
-                    th.nav_sel_fill
+                "\u{E718}",
+                &pin_rect,
+                if state.window_pinned {
+                    th.accent
                 } else {
-                    th.button_hover
+                    th.text_muted
                 },
-                6,
+                16,
+                false,
+                true,
+                "Segoe MDL2 Assets",
             );
         }
-        draw_text_ex(
-            memdc as _,
-            "\u{E718}",
-            &pin_rect,
-            if state.window_pinned {
-                th.accent
-            } else {
-                th.text_muted
-            },
-            16,
-            false,
-            true,
-            "Segoe MDL2 Assets",
-        );
-    }
 
-    super::main_customization::draw_category_bar(memdc,state,th);
-    super::phrase_tools::draw(memdc, state, th);
+        super::main_customization::draw_category_bar(memdc,state,th);
+        super::phrase_tools::draw(memdc, state, th);
+    }
 
     let saved_clip = platform_gdi::save_dc(memdc);
     let list_clip_rc: RECT = render_plan.list_clip_rect.into();
@@ -409,18 +415,14 @@ pub(super) unsafe fn paint_main_window(hwnd: HWND) {
             }
         }
         for row_plan in &render_plan.visible_rows {
+            if row_plan.rect.bottom <= dirty.top || row_plan.rect.top >= dirty.bottom { continue; }
             if state.settings.card_view_enabled {
                 draw_clipboard_row_card(memdc, row_plan.rect.into(), row_plan.selected, row_plan.hovered,
                     state.settings.card_border_enabled, state.settings.card_shadow_enabled,
                     state.ui_dpi, th);
             }
             let i = row_plan.index;
-            let item = state.active_items()[i as usize].clone();
-            let row_presentation = crate::app_core::native_host_clip_row_presentation_for_clip_item(
-                &item,
-                is_directory_item(&item),
-            );
-
+            let item = &state.active_items()[i as usize];
             if let Some(command) = row_plan.item_icon_command {
                 draw_main_icon_command(memdc, command, th, state.icons.app);
             }
@@ -428,14 +430,14 @@ pub(super) unsafe fn paint_main_window(hwnd: HWND) {
             let mut row_content = layout.row_content_plan(
                 row_plan,
                 MainRowContentInput {
-                    pinned: row_presentation.pin_badge.is_some(),
+                    pinned: item.pinned,
                     show_delete: false,
                     delete_hovered: state.hover_delete_idx == i,
-                    show_preview: row_supports_image_preview(&item, &state.settings),
+                    show_preview: row_supports_image_preview(item, &state.settings),
                 },
             );
 
-            let actions=if state.hover_idx==i&&!state.search_results_pending(){state.row_actions(&item)}else{Vec::new()};
+            let actions=if state.hover_idx==i&&!state.search_results_pending(){state.row_actions(item)}else{Vec::new()};
             if !actions.is_empty() {
                 if let Some(rect)=layout.quick_action_rect(i,state.visible_count(),state.scroll_y,(actions.len()-1) as i32) {
                     row_content.text_command.rect.right=row_content.text_command.rect.right.min(rect.left-6);
@@ -451,12 +453,11 @@ pub(super) unsafe fn paint_main_window(hwnd: HWND) {
 
             if let Some(preview_rc) = row_content.preview_rect {
                 let preview_rc: RECT = preview_rc.into();
-                let thumb_px = ((preview_rc.right - preview_rc.left)
-                    .max(preview_rc.bottom - preview_rc.top)
-                    + 8)
-                .clamp(64, 768) as usize;
-                if let Some((bytes, width, height)) =
-                    ensure_item_thumbnail_bytes(state, &item, thumb_px)
+                let bounds = super::data::PreviewBounds::new(
+                    (preview_rc.right - preview_rc.left + 8).clamp(64, 768),
+                    (preview_rc.bottom - preview_rc.top + 8).clamp(64, 768),
+                );
+                if let Some(frame) = ensure_item_thumbnail_bytes(state, i as usize, bounds)
                 {
                     let image_bg = if state.sel_idx == i || state.selected_rows.contains(&i) {
                         th.item_selected
@@ -465,9 +466,9 @@ pub(super) unsafe fn paint_main_window(hwnd: HWND) {
                     } else {
                         th.surface
                     };
-                    draw_rgba_image_fit(memdc as _, &bytes, width, height, &preview_rc, image_bg);
+                    draw_preview_frame(memdc, &frame, &preview_rc, image_bg);
                 } else {
-                    let label = if state.image_thumb_failed.contains(&item.id) {
+                    let label = if state.image_thumb_failed.contains(&state.active_items()[i as usize].id) {
                         tr("图片不可用", "Image unavailable")
                     } else {
                         tr("加载中…", "Loading…")
@@ -484,11 +485,12 @@ pub(super) unsafe fn paint_main_window(hwnd: HWND) {
                     );
                 }
             }
+            let item = &state.active_items()[i as usize];
             let display_preview: String;
             let preview_str =
-                if row_presentation.kind_icon == crate::app_core::NativeHostClipKindIcon::Image {
+                if item.kind == ClipKind::Image {
                     display_preview =
-                        format_created_at_local(&item.created_at, &row_presentation.preview);
+                        format_created_at_local(&item.created_at, &item.preview);
                     &display_preview
                 } else {
                     item.display_title_with_preference(state.settings.phrase_titles_enabled)
@@ -546,41 +548,23 @@ pub(super) unsafe fn paint_main_window(hwnd: HWND) {
     }
     platform_gdi::restore_dc(memdc, saved_clip);
 
-    platform_gdi::copy_bits(hdc, 0, 0, w, h, memdc, 0, 0);
+    platform_gdi::copy_bits(hdc, dirty.left, dirty.top, dirty.right - dirty.left,
+        dirty.bottom - dirty.top, memdc, dirty.left, dirty.top);
     platform_gdi::restore_dc(memdc, frame_dc);
     platform_gdi::end_paint(hwnd, &ps);
 }
 
-unsafe fn draw_rgba_image_fit(
-    hdc: *mut core::ffi::c_void,
-    bytes: &[u8],
-    width: usize,
-    height: usize,
-    dest: &RECT,
-    bg: u32,
-) {
-    if bytes.is_empty() || width == 0 || height == 0 {
-        return;
-    }
-    let avail_w = (dest.right - dest.left).max(1);
-    let avail_h = (dest.bottom - dest.top).max(1);
-    let scale = (avail_w as f32 / width as f32).min(avail_h as f32 / height as f32);
-    let draw_w = ((width as f32) * scale).round().max(1.0) as i32;
-    let draw_h = ((height as f32) * scale).round().max(1.0) as i32;
-    let draw_x = dest.left;
-    let draw_y = dest.top + (avail_h - draw_h) / 2;
-
-    let bgra = crate::ui::rgba_to_opaque_bgra_on_bg(bytes, bg);
-
+unsafe fn draw_preview_frame(hdc: HDC, frame: &ImageThumbnail, dest: &RECT, bg: u32) {
+    let Some(geometry) = zsui::zs_image_render_geometry(
+        frame,
+        zsui::windows_gdi_renderer::rect_from_win(*dest),
+        zsui::ZsImageFit::Contain,
+    ) else { return };
+    let bounds = geometry.bounds;
+    // Align the image with its timestamp while preserving the source aspect ratio.
     platform_gdi::stretch_top_down_32bpp(
-        hdc as _,
-        draw_x,
-        draw_y,
-        draw_w,
-        draw_h,
-        width as i32,
-        height as i32,
-        &bgra,
+        hdc, dest.left, bounds.y, bounds.width, bounds.height,
+        geometry.source.width, geometry.source.height, &crate::ui::preview_pixels(frame, bg),
     );
 }
 
@@ -685,11 +669,10 @@ mod visual_regression_tests {
                 0,
             );
             let rgba = [45u8, 145, 210, 255].repeat(160 * 90);
-            draw_rgba_image_fit(
+            let frame = ImageThumbnail::from_rgba8(zsui::ZsImageFrameId(1), 160, 90, rgba).unwrap();
+            draw_preview_frame(
                 dc,
-                &rgba,
-                160,
-                90,
+                &frame,
                 &content.preview_rect.unwrap().into(),
                 theme.surface,
             );

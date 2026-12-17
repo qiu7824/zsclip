@@ -20,7 +20,7 @@
 - [蓝奏网盘](https://www.ilanzou.com/s/PyjrO6mP) · [GitHub 发布页](https://github.com/qiu7824/zsclip/releases/latest)
 - Windows 版在“关于 → 更新源设置”留空时优先从蓝奏检查和下载更新，失败后尝试 GitHub。[更新说明](docs/update-channels.md)
 - QQ 输入法桥接包在同一发布页提供；手机桥接版本为 `8.7.15-zsclip.8`，附件名中的 ZSClip 版本表示配套桌面版本。[连接说明](docs/q-input-sync.md)
-- [1.0.14 更新说明](docs/releases/1.0.14.md)
+- [1.0.15 更新说明](docs/releases/1.0.15.md)
 - 包管理器分发规划: [docs/package-managers.md](docs/package-managers.md)
 
 Windows 提供安装版和便携版；macOS 提供 Apple Silicon、Intel DMG；Linux 提供 x86_64 DEB 和压缩包。Linux 全局快捷键与 VV 面向 X11，macOS 需要辅助功能及输入监控权限。超级邮件合并、WPS 任务窗格和图片贴图使用 Windows 集成；各平台验证范围见 [原生宿主验证](docs/native-host-verification.md)。
@@ -190,7 +190,7 @@ Windows 的“设置 → 外观 → 窗口行为”提供“常驻底部搜索�
 
 用 ↑ / ↓ 选择结果，按 Enter 粘贴。查询尚未完成时，Enter 仅立即提交搜索，等结果出现后再按一次即可粘贴。按 Esc 清空关键词，再按一次收起面板。
 
-在“常用短语”中点“新建短语”或右键空白处即可直接创建。启用分组后，点击分组按钮切换，更多分类见“…”菜单。清空搜索后可在同一分组、同一置顶状态内拖动排序。按住 Ctrl 拖动仍可导出文件。
+在“常用短语”中右键单条记录或列表空白处，选择“新建短语”即可创建。启用分组后，点击分组按钮切换，更多分类见“…”菜单。清空搜索后可在同一分组、同一置顶状态内拖动排序。按住 Ctrl 拖动仍可导出文件。
 
 搜索框默认不显示提示文字，常用写法如下：
 
@@ -257,6 +257,8 @@ Windows 可在“设置 → 关于 → 更改数据目录”中指定空文件�
 
 建议在 `Developer PowerShell for VS 2022` 或等价的 MSVC 开发环境中执行。
 
+构建会读取同级目录 `../zsui` 中的 [ZSUI](https://github.com/qiu7824/zsui) 源码。复现发布构建时，请使用 `zsui-revision.txt` 记录的提交。`Cargo.lock` 只记录本地路径依赖的版本号，无法锁定它的 Git 提交。
+
 开发运行：
 
 ```powershell
@@ -266,7 +268,7 @@ cargo run
 发布构建：
 
 ```powershell
-cargo build --release
+cargo build --release --locked
 ```
 
 ## 项目结构

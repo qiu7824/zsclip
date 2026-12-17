@@ -20,12 +20,7 @@ pub(crate) enum ApplicationEvent {
     TrayCallback { code: u32 },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ImageThumbnail {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) width: usize,
-    pub(crate) height: usize,
-}
+pub(crate) type ImageThumbnail = zsui::ZsImageFrame;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImagePasteRequestContext {

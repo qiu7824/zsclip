@@ -2858,6 +2858,7 @@ pub(crate) struct MainRenderInput {
     pub(crate) hover_idx: i32,
     pub(crate) sel_idx: i32,
     pub(crate) selected_rows: Vec<i32>,
+    pub(crate) row_icon_start: usize,
     pub(crate) row_icon_kinds: Vec<MainIconKind>,
     pub(crate) tab_index: i32,
     pub(crate) hover_tab: i32,
@@ -2883,6 +2884,7 @@ impl MainRenderInput {
             hover_idx: -1,
             sel_idx: -1,
             selected_rows: Vec::new(),
+            row_icon_start: 0,
             row_icon_kinds: Vec::new(),
             tab_index: 0,
             hover_tab: -1,
@@ -3050,17 +3052,19 @@ impl MainUiLayout {
     }
 
     pub(crate) fn with_row_heights(mut self, heights: impl Iterator<Item = i32>) -> Self {
-        let mut offsets = vec![0i32];
-        for height in heights {
-            offsets.push(
-                offsets
-                    .last()
-                    .copied()
-                    .unwrap_or(0)
-                    .saturating_add(height.max(1)),
-            );
+        // A uniform list needs no per-row allocation, even after paging.
+        let mut offsets: Vec<i32> = Vec::new();
+        let expected = heights.size_hint().0;
+        for (index, height) in heights.enumerate() {
+            if offsets.is_empty() {
+                if height == self.row_h { continue; }
+                offsets.reserve(expected.saturating_add(1));
+                offsets.extend((0..=index).map(|i| (i as i32).saturating_mul(self.row_h)));
+            }
+            let top = offsets.last().copied().unwrap_or_default();
+            offsets.push(top.saturating_add(height.max(1)));
         }
-        self.row_offsets = Some(offsets.into());
+        self.row_offsets = (!offsets.is_empty()).then(|| offsets.into());
         self
     }
 
@@ -3070,6 +3074,26 @@ impl MainUiLayout {
             .and_then(|v| v.get(index))
             .copied()
             .unwrap_or_else(|| (index as i32).saturating_mul(self.row_h))
+    }
+
+    pub(crate) fn visible_range(&self, scroll: i32, len: usize) -> zsui::VirtualListRange {
+        if self.row_offsets.is_none() {
+            return zsui::virtual_list_viewport(
+                len,
+                zsui::Dp::new(self.row_h as f32),
+                zsui::Dp::new(scroll as f32),
+                zsui::Dp::new(self.list_view_height() as f32),
+                0,
+                zsui::VirtualListScrollDirection::Stationary,
+            ).visible_range;
+        }
+        // Variable heights already have a prefix index. Keep O(log n) lookup.
+        let bottom = scroll.saturating_add(self.list_view_height());
+        zsui::VirtualListRange::new(
+            self.row_index_at_offset(scroll).max(0) as usize,
+            self.row_index_at_offset(bottom.saturating_sub(1)).max(0) as usize + 1,
+        )
+        .clamp(len)
     }
 
     pub(crate) fn row_index_at_offset(&self, offset: i32) -> i32 {
@@ -3654,10 +3678,8 @@ impl MainUiLayout {
         if input.visible_len > 0 {
             let view_top = self.list_y + self.list_pad;
             let view_bottom = self.list_y + self.list_h - self.list_pad;
-            let start_idx = self.row_index_at_offset(input.scroll_y).max(0);
-            let end_idx = (input.visible_len as i32)
-                .min(self.row_index_at_offset(input.scroll_y + self.list_view_height()) + 2);
-            for index in start_idx..end_idx {
+            let visible = self.visible_range(input.scroll_y, input.visible_len);
+            for index in visible.start as i32..visible.end as i32 {
                 let Some(rect) = self.row_rect(index, input.visible_len, input.scroll_y) else {
                     continue;
                 };
@@ -3684,17 +3706,18 @@ impl MainUiLayout {
                         fill: MainPaintFill::Theme(fill),
                     });
                 }
+                let icon_rect = self.row_icon_rect(index, input.visible_len, input.scroll_y);
+                let kind = (index as usize)
+                    .checked_sub(input.row_icon_start)
+                    .and_then(|offset| input.row_icon_kinds.get(offset));
                 visible_rows.push(MainRowRender {
                     index,
                     rect,
-                    icon_rect: self.row_icon_rect(index, input.visible_len, input.scroll_y),
-                    item_icon_command: input.row_icon_kinds.get(index as usize).and_then(|kind| {
-                        self.row_icon_rect(index, input.visible_len, input.scroll_y)
-                            .map(|rect| MainIconCommand {
-                                kind: *kind,
-                                rect,
-                                color_mode: MainIconColorMode::ThemeAware,
-                            })
+                    icon_rect,
+                    item_icon_command: icon_rect.zip(kind).map(|(rect, &kind)| MainIconCommand {
+                        kind,
+                        rect,
+                        color_mode: MainIconColorMode::ThemeAware,
                     }),
                     pin_rect: self.row_pin_rect(index, input.visible_len, input.scroll_y),
                     selected,
@@ -4799,6 +4822,33 @@ mod tests {
     }
 
     #[test]
+    fn virtual_rows_use_visible_icons_after_deep_scroll_and_mixed_heights() {
+        let base = test_layout();
+        let height = base.row_h;
+        let uniform = base.clone().with_row_heights((0..100_000).map(|_| height));
+        assert!(uniform.row_offsets.is_none());
+        let mixed = base.with_row_heights((0..100_000).map(|i| if i == 40_000 { height * 3 } else { height }));
+        assert_eq!(mixed.row_offset(40_001), 40_003 * height);
+        for layout in [uniform, mixed] {
+            let scroll = layout.row_offset(70_000) + 1;
+            let visible = layout.visible_range(scroll, 100_000);
+            assert_eq!(visible.start, 70_000);
+            assert!(visible.len() <= (layout.list_view_height() / height + 2) as usize);
+            let plan = layout.render_plan(MainRenderInput {
+                visible_len: 100_000,
+                scroll_y: scroll,
+                row_icon_start: visible.start,
+                row_icon_kinds: vec![MainIconKind::Image; visible.len()],
+                ..MainRenderInput::empty_records(UiRect::new(0, 0, 300, 620))
+            });
+            assert_eq!(plan.visible_rows.len(), visible.len());
+            assert!(plan.visible_rows.iter().any(|row| row.item_icon_command.is_some()));
+            assert!(plan.visible_rows.iter().all(|row| row.icon_rect.is_none()
+                || row.item_icon_command.is_some_and(|cmd| cmd.kind == MainIconKind::Image)));
+        }
+    }
+
+    #[test]
     fn main_render_plan_describes_visible_regions_without_host_renderer() {
         let layout = test_layout();
         let mut row_icon_kinds = vec![MainIconKind::Text; 20];
@@ -4813,6 +4863,7 @@ mod tests {
             hover_idx: 4,
             sel_idx: 3,
             selected_rows: vec![7],
+            row_icon_start: 0,
             row_icon_kinds,
             tab_index: 1,
             hover_tab: 0,
@@ -5157,6 +5208,7 @@ mod tests {
             hover_idx: -1,
             sel_idx: -1,
             selected_rows: Vec::new(),
+            row_icon_start: 0,
             row_icon_kinds: vec![MainIconKind::Text],
             tab_index: 0,
             hover_tab: -1,
@@ -6034,6 +6086,7 @@ mod tests {
                 hover_idx: -1,
                 sel_idx: -1,
                 selected_rows: Vec::new(),
+                row_icon_start: 0,
                 row_icon_kinds: vec![MainIconKind::Text; 20],
                 tab_index: 0,
                 hover_tab: -1,
@@ -6164,6 +6217,7 @@ mod tests {
             hover_idx: -1,
             sel_idx: -1,
             selected_rows: Vec::new(),
+            row_icon_start: 0,
             row_icon_kinds: Vec::new(),
             tab_index: 0,
             hover_tab: -1,

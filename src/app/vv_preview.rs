@@ -392,6 +392,7 @@ unsafe extern "system" fn preview_proc(
                             == Some(&p.protection));
                 if valid {
                     let dpi = platform_dpi::layout_dpi_for_window(hwnd).max(96) as i32;
+                    let _renderer = crate::platform::ui_renderer::PaintContext::new(hdc, dpi as u32).bind();
                     let pad = 14 * dpi / 96;
                     let top = 44 * dpi / 96;
                     let header = RECT {

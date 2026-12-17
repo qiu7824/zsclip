@@ -1,6 +1,7 @@
 use super::prelude::*;
 
 pub(super) struct SettingsWndState {
+    pub(super) paint_buffer: platform_gdi::PaintBuffer,
     pub(super) parent_hwnd: HWND,
     pub(super) cur_page: usize,
     pub(super) ui_commands: CommandQueue,
@@ -196,6 +197,7 @@ impl SettingsWndState {
         title_font: *mut core::ffi::c_void,
     ) -> Self {
         Self {
+            paint_buffer: platform_gdi::PaintBuffer::default(),
             parent_hwnd,
             cur_page: 0,
             ui_commands: CommandQueue::default(),

@@ -59,6 +59,26 @@ pub(super) unsafe fn handle_tag_row_command(hwnd: HWND, state: &mut AppState, co
     true
 }
 
+/// Retain the product's compact tab widths. ZSUI hit targets and painting
+/// share the same bounds, including when the active tab moves out of overflow.
+pub(super) struct CategoryView {
+    bounds: UiRect,
+    dpi: u32,
+    selected: usize,
+    labels: Vec<(bool, String)>,
+    bar: CategoryBar,
+    interaction: zsui::ViewInteractionPlan,
+}
+
+impl CategoryView {
+    pub(super) fn hit(&self, x: i32, y: i32) -> Option<usize> {
+        match self.interaction.target_kind_at(zsui::Point { x, y })? {
+            zsui::ViewHitTargetKind::Tab { index, .. } => Some(index),
+            _ => None,
+        }
+    }
+}
+
 impl AppState {
     pub(super) fn active_category_index(&self) -> usize {
         self.settings
@@ -76,15 +96,47 @@ impl AppState {
             .or_else(|| self.settings.category_tabs.iter().position(|t| t.visible))
             .unwrap_or(0)
     }
-    pub(super) fn category_bar(&self) -> CategoryBar {
-        let l = self.layout();
-        CategoryBar::new(
-            &self.settings.category_tabs,
-            self.active_category_index(),
-            UiRect::new(l.seg_x, l.seg_y, l.seg_x + l.seg_w, l.seg_y + l.seg_h),
-            self.ui_dpi,
-        )
+    pub(super) fn category_bar(&self) -> std::rc::Rc<CategoryView> {
+        use zsui::{ViewHitTarget, ViewHitTargetKind, ViewInteractionPlan, WidgetId, ZsTabId};
+        let bounds = self.layout().segment_rect();
+        let selected = self.active_category_index();
+        let tabs = &self.settings.category_tabs;
+        let mut slot = self.category_view.borrow_mut();
+        if let Some(view) = slot.as_ref() {
+            if view.bounds == bounds && view.dpi == self.ui_dpi && view.selected == selected
+                && view.labels.len() == tabs.len()
+                && view.labels.iter().zip(tabs).all(|((visible, name), tab)| {
+                    *visible == tab.visible && *name == tab.name
+                })
+            {
+                return view.clone();
+            }
+        }
+        let bar = CategoryBar::new(tabs, selected, bounds, self.ui_dpi);
+        let interaction = ViewInteractionPlan::new(bar.items.iter().map(|item| {
+            let id = item.index as u64;
+            ViewHitTarget::with_kind(
+                WidgetId(2 + id),
+                zsui::windows_gdi_renderer::rect_from_win(item.rect.into()),
+                ViewHitTargetKind::Tab {
+                    tab_view: WidgetId(1), tab: ZsTabId::new(id), index: item.index,
+                },
+            )
+        }));
+        let view = std::rc::Rc::new(CategoryView {
+            bounds, selected, dpi: self.ui_dpi, bar, interaction,
+            labels: tabs.iter().map(|t| (t.visible, t.name.clone())).collect(),
+        });
+        *slot = Some(view.clone());
+        view
     }
+
+    pub(super) fn category_hover(&self, x: i32, y: i32) -> i32 {
+        let view = self.category_bar();
+        if let Some(index) = view.hit(x, y) { return index as i32; }
+        if view.bar.more.is_some_and(|r| contains(r, x, y)) { -2 } else { -1 }
+    }
+
     pub(super) fn activate_category(&mut self, index: usize) {
         let Some(tab) = self
             .settings
@@ -165,19 +217,16 @@ impl AppState {
 
 pub(super) unsafe fn draw_category_bar(dc: HDC, state: &AppState, theme: Theme) {
     let _font_dpi = crate::win_system_ui::PaintDpiGuard::new(state.ui_dpi);
-    let layout = state.layout();
-    let bar = state.category_bar();
-    let selected = state.active_category_index();
+    let view = state.category_bar();
+    let bar = &view.bar;
+    let selected = view.selected;
     let px = |n: i32| (n * state.ui_dpi.max(96) as i32 + 48) / 96;
-    let area = RECT {
-        left: layout.seg_x,
-        top: layout.seg_y,
-        right: layout.seg_x + layout.seg_w,
-        bottom: layout.seg_y + layout.seg_h,
-    };
-    let brush = platform_gdi::create_solid_brush(theme.bg);
-    platform_gdi::fill_rect(dc, &area, brush);
-    platform_gdi::delete_object(brush as _);
+    let area: RECT = view.bounds.into();
+    if !crate::platform::ui_renderer::fill(dc, area, theme.bg) {
+        let brush = platform_gdi::create_solid_brush(theme.bg);
+        platform_gdi::fill_rect(dc, &area, brush);
+        platform_gdi::delete_object(brush as _);
+    }
     let right = bar
         .more
         .map(|r| r.right)
@@ -202,7 +251,7 @@ pub(super) unsafe fn draw_category_bar(dc: HDC, state: &AppState, theme: Theme) 
             px(4),
         );
     }
-    for button in bar.items {
+    for button in &bar.items {
         let rect: RECT = button.rect.into();
         let body = RECT {
             left: rect.left + px(2),
@@ -283,13 +332,13 @@ pub(super) unsafe fn handle_category_click(
     x: i32,
     y: i32,
 ) -> bool {
-    let bar = state.category_bar();
-    if let Some(index) = bar.hit(x, y) {
+    let view = state.category_bar();
+    if let Some(index) = view.hit(x, y) {
         state.activate_category(index);
         repaint_main_window(hwnd, false);
         return true;
     }
-    if let Some(more) = bar.more.filter(|r| contains(*r, x, y)) {
+    if let Some(more) = view.bar.more.filter(|r| contains(*r, x, y)) {
         let entries: Vec<_> = state
             .settings
             .category_tabs

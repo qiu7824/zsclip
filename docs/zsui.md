@@ -1,5 +1,27 @@
 # ZSUI
 
+## ZSClip integration
+
+ZSClip uses ZSUI `0.3.0-alpha.2` from the sibling `../zsui` checkout.
+The release workflows fetch the commit recorded in `zsui-revision.txt`.
+Use `git -C ../zsui rev-parse HEAD` to check a local checkout.
+The product contract in `app_core::zsui` has its own API version.
+
+- The Windows host keeps the native message loop, system edit controls,
+  clipboard subscriptions, hotkeys and paste-target handling. The buffered
+  main, settings and VV surfaces use `WindowsGdiRenderer` with DirectWrite
+  and its GDI fallback. Each surface releases its renderer with the bitmap.
+- The tab strip shares its geometry with a ZSUI `ViewInteractionPlan`.
+  The phrase filter uses `live_view_runtime`, `memoized_by` and a responsive
+  grid. Its menu commands remain available when the filter is hidden.
+- Uniform lists use `virtual_list_viewport`. Mixed-height lists search the
+  cached row offsets and pass the visible range to the same rendering plan.
+- PNG previews use `ZsImageFrame::from_png_sized` on a bounded worker queue.
+  Shared frames use premultiplied BGRA. Paste, sync and export keep original
+  image data. Only previews may be scaled to the target rectangle.
+- AppKit and GTK keep their platform event loops and consume the updated
+  host contracts. Verify them on their respective operating systems.
+
 ## Current API Snapshot
 
 The public framework-shaped entry point now lives in the standalone
@@ -49,9 +71,7 @@ zsui::native_window("ZSUI").size(900, 620).run()?;
 
 This path uses the crate's `NativeWindowHost` to create an actual platform
 window event loop while keeping the richer product UI hosts in ZSClip.
-Android and Harmony are now named in the standalone crate's capability model
-as mobile scaffolds; they still need dedicated Activity/Ability runtime hosts
-before they can create mobile native surfaces.
+ZSUI also exposes an Android Activity host. The ZSClip desktop targets are Windows, macOS and Linux.
 
 The first standalone version exports these stable declaration and protocol
 types:

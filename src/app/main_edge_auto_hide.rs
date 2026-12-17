@@ -159,7 +159,9 @@ unsafe fn edge_step_animation(hwnd: HWND, state: &mut AppState) -> bool {
         );
         state.edge_anim_until = None;
         if state.edge_hidden {
-            state.paint_buffer.clear();state.row_layout_cache.get_mut().clear();
+            state.phrase_bar = None;
+            state.paint_buffer.clear();
+            state.row_layout_cache.get_mut().clear();
             schedule_hidden_reclaim_after_activity(hwnd,state);
         }
         return false;
