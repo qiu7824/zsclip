@@ -26,7 +26,7 @@ pub use crate::settings_ui_host::{
     settings_dropdown_label_for_max_items, settings_dropdown_label_for_pos_mode,
     settings_dropdown_max_items_from_label, settings_dropdown_max_items_from_label_opt,
     settings_dropdown_max_items_labels, settings_dropdown_pos_mode_from_label,
-    settings_viewport_mask_rect, settings_viewport_rect, SettingsCtrlReg, SettingsUiRegistry,
+    settings_viewport_rect, SettingsCtrlReg, SettingsUiRegistry,
 };
 pub(crate) use crate::settings_ui_host::{
     set_settings_viewport_child_visible, settings_action_for_control, settings_command_for_control,

@@ -161,6 +161,8 @@ pub(crate) struct CapturedItemDbReadyResult {
     pub(crate) action: CapturedItemDbAction,
     pub(crate) removed_ids: Vec<i64>,
     pub(crate) signature: String,
+    #[cfg(windows)]
+    pub(crate) lan_image: Option<Box<crate::lan_sync_core::LanClipEnvelope>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

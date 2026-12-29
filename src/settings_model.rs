@@ -1165,15 +1165,10 @@ pub fn settings_chrome_paint_plan(
 pub fn settings_viewport_mask_paint_plan(
     plan: &SettingsChromeRenderPlan,
 ) -> SettingsContentPaintPlan {
-    // The mask starts at the nav divider; keep that 1px stroke visible.
-    let mut mask_fill_rect = plan.viewport_mask_rect;
-    if mask_fill_rect.left <= plan.divider_x {
-        mask_fill_rect.left = plan.divider_x + 1;
-    }
     SettingsPaintPlan {
         paint_commands: vec![
             SettingsPaintCommand::FillRect {
-                rect: mask_fill_rect,
+                rect: plan.viewport_mask_rect,
                 fill: SettingsThemeRole::Background,
             },
             SettingsPaintCommand::FillRect {
@@ -1186,8 +1181,10 @@ pub fn settings_viewport_mask_paint_plan(
 }
 
 pub fn settings_viewport_rect_for_window(window: UiRect) -> UiRect {
+    // The sidebar owns its one-device-pixel divider. A scroll-only paint
+    // clears the viewport background without redrawing the window chrome.
     UiRect::new(
-        settings_nav_w_scaled(),
+        settings_nav_w_scaled() + 1,
         settings_content_y_scaled(),
         window.right,
         window.bottom,
@@ -1195,12 +1192,9 @@ pub fn settings_viewport_rect_for_window(window: UiRect) -> UiRect {
 }
 
 pub fn settings_viewport_mask_rect_for_window(window: UiRect) -> UiRect {
-    UiRect::new(
-        settings_nav_w_scaled(),
-        settings_content_y_scaled(),
-        window.right,
-        settings_content_y_scaled() + settings_scale(SETTINGS_VIEWPORT_MASK_H),
-    )
+    let mut mask = settings_viewport_rect_for_window(window);
+    mask.bottom = mask.top + settings_scale(SETTINGS_VIEWPORT_MASK_H);
+    mask
 }
 
 pub fn settings_safe_paint_rect_for_window(window: UiRect) -> UiRect {
@@ -4959,7 +4953,7 @@ mod tests {
         assert_eq!(
             viewport,
             UiRect::new(
-                settings_nav_w_scaled(),
+                settings_nav_w_scaled() + 1,
                 settings_content_y_scaled(),
                 1100,
                 740
@@ -4968,7 +4962,7 @@ mod tests {
         assert_eq!(
             mask,
             UiRect::new(
-                settings_nav_w_scaled(),
+                settings_nav_w_scaled() + 1,
                 settings_content_y_scaled(),
                 1100,
                 settings_content_y_scaled() + settings_scale(SETTINGS_VIEWPORT_MASK_H)
@@ -4996,6 +4990,20 @@ mod tests {
             20,
             viewport
         ));
+    }
+
+    #[test]
+    fn scrolling_regions_exclude_the_sidebar_divider_at_every_dpi() {
+        for dpi in [96, 120, 144, 168, 192] {
+            crate::app_core::set_settings_ui_dpi(dpi);
+            let window = UiRect::new(0, 0, settings_scale(1080), settings_scale(720));
+            let chrome = settings_chrome_render_plan(window);
+            let viewport = settings_viewport_rect_for_window(window);
+            assert_eq!(viewport.left, chrome.divider_x + 1);
+            assert_eq!(chrome.viewport_mask_rect.left, viewport.left);
+            assert_eq!(chrome.content_clip_rect.left, viewport.left);
+        }
+        crate::app_core::set_settings_ui_dpi(96);
     }
 
     #[test]

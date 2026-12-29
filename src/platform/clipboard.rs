@@ -105,7 +105,7 @@ impl ClipboardHost for WindowsClipboardHost {
             .set_image(ImageData {
                 width,
                 height,
-                bytes: Cow::Owned(bytes.to_vec()),
+                bytes: Cow::Borrowed(bytes),
             })
             .is_ok()
     }

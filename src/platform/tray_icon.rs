@@ -3,18 +3,25 @@ use std::mem::zeroed;
 use windows_sys::Win32::{
     Foundation::HWND,
     UI::Shell::{
-        Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_REALTIME, NIF_TIP,
-        NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+        Shell_NotifyIconGetRect, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_REALTIME,
+        NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+        NOTIFYICONIDENTIFIER,
     },
-    UI::WindowsAndMessaging::{TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON},
+    UI::WindowsAndMessaging::{LoadIconW, IDI_APPLICATION, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON},
 };
 
 use crate::app_core::{NativePopupMenuEntry, StatusItemHost, StatusMenuEntry};
 
 use super::{input, menu};
 
-fn wide_null(value: &str) -> Vec<u16> {
-    value.encode_utf16().chain(std::iter::once(0)).collect()
+pub(crate) fn is_registered(hwnd: HWND, uid: u32) -> bool {
+    unsafe {
+        let mut id: NOTIFYICONIDENTIFIER = zeroed();
+        id.cbSize = std::mem::size_of_val(&id) as u32;
+        id.hWnd = hwnd;
+        id.uID = uid;
+        Shell_NotifyIconGetRect(&id, &mut zeroed()) >= 0
+    }
 }
 
 pub(crate) unsafe fn add(
@@ -30,13 +37,22 @@ pub(crate) unsafe fn add(
     data.uID = uid;
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.uCallbackMessage = callback_message;
-    data.hIcon = icon as _;
-
-    let tip = wide_null(tip);
-    let n = core::cmp::min(tip.len(), data.szTip.len());
-    data.szTip[..n].copy_from_slice(&tip[..n]);
-
-    Shell_NotifyIconW(NIM_ADD, &data) != 0
+    data.hIcon = if icon == 0 {
+        // A shared system icon keeps the menu accessible if ICO loading fails.
+        LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)
+    } else {
+        icon as _
+    };
+    if data.hIcon.is_null() {
+        return false;
+    }
+    let capacity = data.szTip.len() - 1;
+    for (slot, ch) in data.szTip[..capacity].iter_mut().zip(tip.encode_utf16()) {
+        *slot = ch;
+    }
+    // Preserve an existing icon and its placement across settings reloads and
+    // duplicate TaskbarCreated broadcasts. Only add when Explorer lost it.
+    Shell_NotifyIconW(NIM_MODIFY, &data) != 0 || Shell_NotifyIconW(NIM_ADD, &data) != 0
 }
 
 pub(crate) unsafe fn remove(hwnd: HWND, uid: u32) {

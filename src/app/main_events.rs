@@ -66,7 +66,9 @@ pub(super) unsafe fn execute_main_menu_command(hwnd: HWND, intent: MainMenuComma
                 #[cfg(not(feature = "lan-sync"))]
                 MainTrayActionPlan::SetLanSync { .. } => {}
                 MainTrayActionPlan::Exit => {
+                    // DestroyWindow synchronously frees AppState in WM_NCDESTROY.
                     destroy_main_window(hwnd);
+                    return;
                 }
             }
         }
@@ -74,6 +76,7 @@ pub(super) unsafe fn execute_main_menu_command(hwnd: HWND, intent: MainMenuComma
             execute_row_command(hwnd, state, row_intent);
         }
     }
+    let Some(state) = get_state_ptr(hwnd).as_mut() else { return };
     let plan = state.list.context_menu_finish_plan();
     state.list.apply_context_menu_finish_plan(plan);
 }
@@ -301,13 +304,7 @@ pub(super) unsafe fn handle_main_timer_task(hwnd: HWND, task: MainTimerTask) {
                         return;
                     }
                     reclaim_hidden_window_memory(hwnd, state);
-                    if matches!(
-                        trim_hidden_process_working_set(),
-                        HiddenWorkingSetTrimResult::Failed
-                            | HiddenWorkingSetTrimResult::TransientWindowVisible
-                    ) {
-                        retry_hidden_memory_reclaim(hwnd, state);
-                    }
+                    schedule_idle_working_set_trim();
                 }
             }
         }
@@ -422,6 +419,12 @@ pub(super) unsafe fn dispatch_main_ui_event(hwnd: HWND, event: UiEvent) -> bool 
             notification,
         } => handle_control_command(hwnd, control_id as usize, notification),
         UiEvent::GlobalHotkey { id } => handle_global_hotkey(hwnd, id),
+        UiEvent::Timer { id } if id as usize == ID_TIMER_IDLE_WORKING_SET => {
+            timer::stop(hwnd, ID_TIMER_IDLE_WORKING_SET);
+            if hwnd == main_window_hwnd() {
+                let _ = trim_hidden_process_working_set();
+            }
+        }
         UiEvent::Timer { id } => {
             if let Some(task) = main_timer_task_for_id(id as usize, MAIN_TIMER_IDS) {
                 handle_main_timer_task(hwnd, task);
@@ -525,7 +528,7 @@ pub(super) unsafe fn handle_main_application_event(hwnd: HWND, event: Applicatio
             let ptr = get_state_ptr(hwnd);
             if !ptr.is_null() && (*ptr).role == WindowRole::Main {
                 let state = &mut *ptr;
-                state.tray_icon_registered = false;
+                sync_main_tray_icon(hwnd, state);
                 arm_startup_recovery_if_needed(state);
                 retry_startup_integrations(hwnd, state);
             }

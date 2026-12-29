@@ -1048,6 +1048,22 @@ fn browser_download_selection_text_is_skipped() {
 }
 
 #[test]
+fn browser_download_selection_keeps_link_with_description_text() {
+    for (browser, text) in [
+        ("msedge.exe", "https://example.test/path?start=ref1\r\n这是一行中文说明"),
+        ("chrome.exe", "https://example.test/file.zip\nDownload report"),
+        ("msedge.exe", "https://example.test/file.zip\nDownload"),
+        ("firefox.exe", "一行说明\nhttps://example.test/path"),
+        ("msedge.exe", "https://example.test/file.zip\nDownload\n附加说明"),
+    ] {
+        assert!(!browser_download_selection_should_skip(browser, browser, text, &[]), "{text}");
+    }
+    assert!(browser_download_selection_should_skip(
+        "chrome.exe", "chrome.exe", "report.zip\nhttps://example.test/file.zip", &[]
+    ));
+}
+
+#[test]
 fn max_items_label_parser_rejects_empty_text() {
     assert_eq!(settings_dropdown_max_items_from_label_opt("500"), Some(500));
     assert_eq!(
@@ -5773,7 +5789,7 @@ fn windows_shell_restart_invalidates_stale_tray_registration_before_recovery() {
         .unwrap();
     let block = &main_events[start..end];
 
-    let invalidate = block.find("state.tray_icon_registered = false;").unwrap();
+    let invalidate = block.find("sync_main_tray_icon(hwnd, state);").unwrap();
     let retry = block
         .find("retry_startup_integrations(hwnd, state);")
         .unwrap();
@@ -7341,7 +7357,8 @@ fn windows_main_window_visibility_state_uses_main_window_host() {
         .unwrap();
     let paste_ready_block = &main_paste[paste_ready_start..];
 
-    assert!(single_block.contains("close_main_window(hwnd)"));
+    assert!(!single_block.contains("close_main_window(hwnd)"));
+    assert!(single_block.contains("post_hwnd_message(hwnd, WM_OPEN_SETTINGS"));
     assert!(single_block.contains("restore_main_window(hwnd)"));
     assert!(single_block.contains("foreground_main_window(hwnd)"));
     assert!(deactivate_block.contains("hide_main_window(hwnd)"));

@@ -106,7 +106,15 @@ pub(super) fn lan_latest_envelope_from_item(
     signature: &str,
 ) -> Option<LanClipEnvelope> {
     let signature = dedupe_signature_for_item(item, signature);
-    if signature.trim().is_empty() || settings.lan_device_id.trim().is_empty() {
+    lan_envelope_with_signature(&settings.lan_device_id, item, &signature)
+}
+
+pub(super) fn lan_envelope_with_signature(
+    device_id: &str,
+    item: &ClipItem,
+    signature: &str,
+) -> Option<LanClipEnvelope> {
+    if signature.trim().is_empty() || device_id.trim().is_empty() {
         return None;
     }
     let preview = item.preview.chars().take(160).collect::<String>();
@@ -122,7 +130,7 @@ pub(super) fn lan_latest_envelope_from_item(
         .map(|meta| meta.origin_device_id.trim())
         .filter(|value| !value.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| settings.lan_device_id.clone());
+        .unwrap_or_else(|| device_id.to_string());
     let origin_seq = metadata
         .as_ref()
         .map(|meta| meta.origin_seq)
@@ -133,7 +141,7 @@ pub(super) fn lan_latest_envelope_from_item(
         .map(|meta| meta.hash.trim())
         .filter(|value| !value.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| signature.clone());
+        .unwrap_or_else(|| signature.to_string());
     let base = || LanClipEnvelope {
         message_id: message_id.clone(),
         origin_device_id: origin_device_id.clone(),
@@ -193,7 +201,7 @@ pub(super) fn lan_latest_envelope_from_item(
     if envelope.message_id.is_empty() {
         use sha2::Digest;
         let payload = serde_json::to_vec(&(&envelope.kind, &envelope.text, &envelope.image_png_base64, &envelope.file_meta)).ok()?;
-        envelope.message_id = format!("{}-db-{}-{:x}", settings.lan_device_id, item.id.max(0), sha2::Sha256::digest(payload));
+        envelope.message_id = format!("{}-db-{}-{:x}", device_id, item.id.max(0), sha2::Sha256::digest(payload));
     }
     Some(envelope)
 }
@@ -210,6 +218,9 @@ pub(super) fn refresh_lan_latest_from_db(settings: &AppSettings) {
 
 fn lan_image_png_bytes(item: &ClipItem) -> Option<Vec<u8>> {
     if let Some(path) = item.image_path.as_deref() {
+        if fs::metadata(path).ok()?.len() > lan_sync::LAN_IMAGE_MAX_BYTES as u64 {
+            return None;
+        }
         let bytes = fs::read(path).ok()?;
         if bytes.len() <= lan_sync::LAN_IMAGE_MAX_BYTES
             && png_dimensions_from_bytes(&bytes).is_some()

@@ -1189,6 +1189,14 @@ pub(crate) fn parse_search_query_with_context(
     (text_terms, time_filter, app_filter, near_query)
 }
 
+/// Wheel deltas are fractions or multiples of one 120-unit detent. Accumulate
+/// subpixel movement independently for each window, including on reversals.
+pub(crate) fn wheel_pixels(delta: i32, remainder: &mut i32, pixels_per_notch: i32) -> i32 {
+    let accumulated = i64::from(*remainder) + i64::from(delta) * i64::from(pixels_per_notch);
+    *remainder = (accumulated % 120) as i32;
+    (-(accumulated / 120)).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ClipListState {
     pub(crate) visible_len: usize,
@@ -3157,27 +3165,15 @@ impl MainUiLayout {
         current_scroll_y: i32,
         filtered_len: usize,
         wheel_delta: i32,
+        remainder: &mut i32,
     ) -> MainScrollUpdate {
+        let step = self.row_h.saturating_mul(2).max(32);
+        let dy = wheel_pixels(wheel_delta, remainder, step);
         self.scroll_update_for_target(
             current_scroll_y,
             filtered_len,
-            self.wheel_scroll_target(current_scroll_y, filtered_len, wheel_delta),
+            current_scroll_y.saturating_add(dy),
         )
-    }
-
-    pub(crate) fn wheel_scroll_target(
-        &self,
-        scroll_y: i32,
-        filtered_len: usize,
-        wheel_delta: i32,
-    ) -> i32 {
-        let scroll_step = (self.row_h * 2).max(32);
-        let next = if wheel_delta > 0 {
-            scroll_y - scroll_step
-        } else {
-            scroll_y + scroll_step
-        };
-        self.clamp_scroll(next, filtered_len)
     }
 
     pub(crate) fn ensure_visible(&self, scroll_y: i32, idx: i32, filtered_len: usize) -> i32 {
@@ -4755,10 +4751,16 @@ mod tests {
     fn main_layout_core_scrollbar_math_is_platform_neutral() {
         let layout = test_layout();
         assert_eq!(layout.max_scroll(30), 400);
-        assert_eq!(layout.wheel_scroll_target(100, 30, 120), 60);
-        assert_eq!(layout.wheel_scroll_target(100, 30, -120), 140);
+        let mut remainder = 0;
+        let mut y = 100;
+        for _ in 0..120 {
+            y = layout.scroll_update_for_wheel(y, 30, -1, &mut remainder).scroll_y;
+        }
+        assert_eq!((y, remainder), (140, 0));
+        assert!(!layout.scroll_update_for_wheel(y, 30, 0, &mut remainder).changed);
+        assert_eq!(layout.scroll_update_for_wheel(y, 30, 240, &mut remainder).scroll_y, 60);
         assert_eq!(
-            layout.scroll_update_for_wheel(100, 30, 120),
+            layout.scroll_update_for_wheel(100, 30, 120, &mut remainder),
             MainScrollUpdate {
                 scroll_y: 60,
                 changed: true

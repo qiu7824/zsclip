@@ -39,6 +39,10 @@ pub(super) unsafe fn refresh_settings_window_metrics(hwnd: HWND, st: &mut Settin
     let Some(crc) = settings_window_client_bounds(hwnd).map(RECT::from) else {
         return;
     };
+    st.previous_client_size = Some(UiSize {
+        width: crc.right - crc.left,
+        height: crc.bottom - crc.top,
+    });
     crate::app_core::set_settings_client_width(crc.right - crc.left);
     set_settings_viewport_child_visible(st.viewport_hwnd, false);
     if !st.nav_font.is_null() {

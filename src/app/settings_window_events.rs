@@ -67,11 +67,12 @@ pub(super) unsafe fn handle_settings_window_size(
             return 0;
         }
         let restored = std::mem::take(&mut st.restoring_from_minimize);
-        let same_size = st.previous_client_size.replace(size) == Some(size);
-        if restored && same_size && settings_window_layout_dpi(hwnd).max(96) == st.ui_dpi {
-            // A restore is not a resize. Reuse the viewport, fonts and edit
-            // controls instead of destroying and recreating every built page.
-            platform_gdi::redraw_window(hwnd, null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN);
+        // WM_CREATE already laid out the initial client area. Windows also
+        // sends WM_SIZE when showing or restoring an unchanged window.
+        if st.previous_client_size == Some(size) && settings_window_layout_dpi(hwnd).max(96) == st.ui_dpi {
+            if restored {
+                platform_gdi::redraw_window(hwnd, null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN);
+            }
             return 0;
         }
         if !platform_dpi::is_per_monitor_aware() && !st.dpi_comp.is_applying() {

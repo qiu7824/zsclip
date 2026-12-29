@@ -30,7 +30,9 @@ struct ClipboardCaptureWireResult {
     payload: ClipboardCaptureWirePayload,
 }
 
-enum ClipboardCaptureReadPayload {
+// The helper owns decoded pixels. The desktop process only needs the open
+// temporary file and its signature until the record has been committed.
+enum ClipboardCaptureReadPayload<ImageData = Vec<u8>> {
     None,
     Protected,
     Files {
@@ -41,16 +43,16 @@ enum ClipboardCaptureReadPayload {
         rich_text_html: Option<String>,
     },
     Image {
-        bytes: Vec<u8>,
+        bytes: ImageData,
         width: usize,
         height: usize,
     },
 }
 
-struct ClipboardCaptureReadResult {
+struct ClipboardCaptureReadResult<ImageData = Vec<u8>> {
     sequence: u32,
     source_app: String,
-    payload: ClipboardCaptureReadPayload,
+    payload: ClipboardCaptureReadPayload<ImageData>,
 }
 
 struct ClipboardCaptureReadRequest {
@@ -62,7 +64,53 @@ struct ClipboardCaptureReadRequest {
 
 struct ClipboardCaptureReadReady {
     app_data_generation: u64,
-    result: ClipboardCaptureReadResult,
+    result: ClipboardCaptureReadResult<CaptureImageTicket>,
+}
+
+// Only the reader waits for capacity. Limit pending image files independently
+// of the 64 small clipboard records allowed in the database queue.
+static IMAGES_IN_FLIGHT: Mutex<usize> = Mutex::new(0);
+static IMAGE_CAPACITY: std::sync::Condvar = std::sync::Condvar::new();
+
+struct CaptureImageTicket {
+    signature: String,
+    file: fs::File,
+}
+
+impl CaptureImageTicket {
+    fn open(path: &Path, width: usize, height: usize) -> Option<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_SEQUENTIAL_SCAN,
+        };
+        let expected = width.checked_mul(height)?.checked_mul(4)?;
+        if expected == 0 || expected as u64 > MAX_CLIPBOARD_HELPER_RESULT_BYTES
+            || width > MAX_CAPTURE_SIDE || height > MAX_CAPTURE_SIDE
+        {
+            return None;
+        }
+        // Do not reopen the path after validation. The last handle removes
+        // the raw pixels on success, rejected messages and early termination.
+        let mut file = fs::OpenOptions::new().read(true).share_mode(0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_SEQUENTIAL_SCAN)
+            .open(path).ok()?;
+        if file.metadata().ok()?.len() != expected as u64 {
+            return None;
+        }
+        let signature = image_file_signature(&mut file, width, height)?;
+        let count = IMAGES_IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut count = IMAGE_CAPACITY.wait_while(count, |n| *n >= 2)
+            .unwrap_or_else(|e| e.into_inner());
+        *count += 1;
+        Some(Self { signature, file })
+    }
+}
+
+impl Drop for CaptureImageTicket {
+    fn drop(&mut self) {
+        *IMAGES_IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        IMAGE_CAPACITY.notify_one();
+    }
 }
 
 struct ClipboardReadQueue {
@@ -200,14 +248,14 @@ pub(super) fn browser_download_selection_should_skip(
     if url_payload_present {
         return true;
     }
-    lines.len() > 1
-        && lines.iter().any(|line| text_line_is_url(line))
-        && lines.iter().any(|line| {
-            !text_line_is_url(line)
-                && line.len() <= 260
-                && !line.contains('\\')
-                && !line.contains('/')
-        })
+    // A plain-text download selection is a bare filename followed by its URL.
+    // In URL-first text even a single ASCII word can be a user's caption.
+    let [name, url] = lines.as_slice() else { return false };
+    text_line_is_url(url)
+        && name.len() <= 260
+        && !name.contains(['\\', '/'])
+        && name.is_ascii()
+        && !name.chars().any(char::is_whitespace)
 }
 
 fn clipboard_has_image_payload_format(
@@ -601,7 +649,7 @@ fn clipboard_helper_temp_paths() -> (PathBuf, PathBuf) {
 fn decode_clipboard_helper_result(
     result_path: &Path,
     rgba_path: &Path,
-) -> Option<ClipboardCaptureReadResult> {
+) -> Option<ClipboardCaptureReadResult<CaptureImageTicket>> {
     let metadata = std::fs::metadata(result_path).ok()?;
     if metadata.len() == 0 || metadata.len() > MAX_CLIPBOARD_HELPER_RESULT_BYTES {
         return None;
@@ -622,18 +670,8 @@ fn decode_clipboard_helper_result(
             rich_text_html,
         },
         ClipboardCaptureWirePayload::Image { width, height } => {
-            let expected = width
-                .checked_mul(height)
-                .and_then(|pixels| pixels.checked_mul(4))?;
-            if expected as u64 > MAX_CLIPBOARD_HELPER_RESULT_BYTES {
-                return None;
-            }
-            let metadata = std::fs::metadata(rgba_path).ok()?;
-            if metadata.len() != expected as u64 {
-                return None;
-            }
             ClipboardCaptureReadPayload::Image {
-                bytes: std::fs::read(rgba_path).ok()?,
+                bytes: CaptureImageTicket::open(rgba_path, width, height)?,
                 width,
                 height,
             }
@@ -648,7 +686,7 @@ fn decode_clipboard_helper_result(
 
 fn run_clipboard_read_helper(
     request: &ClipboardCaptureReadRequest,
-) -> Option<ClipboardCaptureReadResult> {
+) -> Option<ClipboardCaptureReadResult<CaptureImageTicket>> {
     use std::os::windows::process::CommandExt;
 
     if !clipboard_sequence_is_current(request.sequence) {
@@ -709,10 +747,7 @@ fn clipboard_read_worker() {
         .ok()
         .flatten();
         if let Some(result) = result {
-            let ready = ClipboardCaptureReadReady {
-                app_data_generation: request.app_data_generation,
-                result,
-            };
+            let ready = ClipboardCaptureReadReady { app_data_generation: request.app_data_generation, result };
             unsafe {
                 let _ = post_boxed_message(request.hwnd, WM_CLIPBOARD_CAPTURE_READ_READY, 0, Box::new(ready));
             }
@@ -720,11 +755,17 @@ fn clipboard_read_worker() {
     }
 }
 
+enum CaptureSignature {
+    Content(String),
+    Image(CaptureImageTicket),
+}
+
 struct CapturedItemDbRequest {
     hwnd: isize,
     app_data_generation: u64,
     item: ClipItem,
-    signature: String,
+    signature: CaptureSignature,
+    lan_device_id: Option<String>,
     full_dedupe: bool,
     max_items: usize,
 }
@@ -735,6 +776,7 @@ static CAPTURED_ITEM_DB_SENDER: OnceLock<std::sync::mpsc::SyncSender<CapturedIte
 fn process_captured_item_db_request_locked(
     mut item: ClipItem,
     signature: &str,
+    pixels: Option<&mut fs::File>,
     full_dedupe: bool,
     max_items: usize,
     removed_ids: &mut Vec<i64>,
@@ -788,6 +830,26 @@ fn process_captured_item_db_request_locked(
         }
     }
 
+    // Only materialize a full frame if the PNG output directory is unwritable
+    // and SQLite has to store the original RGBA payload.
+    if item.kind == ClipKind::Image && item.image_path.is_none() {
+        use std::io::{Read, Seek};
+        let Some(file) = pixels else {
+            return CapturedItemDbAction::RetryableFailure;
+        };
+        if let Some(path) = write_new_image_file(
+            PngSource::Capture(file), item.image_width as u32, item.image_height as u32,
+        ) {
+            item.image_path = Some(path.to_string_lossy().into_owned());
+        } else {
+            let expected = item.image_width * item.image_height * 4;
+            let mut bytes = vec![0; expected];
+            if file.rewind().is_err() || file.read_exact(&mut bytes).is_err() {
+                return CapturedItemDbAction::RetryableFailure;
+            }
+            item.image_bytes = Some(bytes);
+        }
+    }
     item.id = db_insert_item(0, &item, Some(signature)).unwrap_or(0);
     if item.id <= 0 {
         remove_uninserted_image_file(&item);
@@ -802,29 +864,44 @@ fn process_captured_item_db_request_locked(
     CapturedItemDbAction::Inserted { item }
 }
 
-fn process_captured_item_db_request(request: CapturedItemDbRequest) -> CapturedItemDbReadyResult {
-    let signature = dedupe_signature_for_item(&request.item, &request.signature);
-    let cleanup_item = request.item.clone();
+fn process_captured_item_db_request(mut request: CapturedItemDbRequest) -> CapturedItemDbReadyResult {
+    // Raw captures already carry the signature of the normalized pixels. Do
+    // not re-open and decode the just-written PNG to compute it a second time.
+    let (signature, pixels) = match &mut request.signature {
+        CaptureSignature::Image(ticket) => (std::mem::take(&mut ticket.signature), Some(&mut ticket.file)),
+        CaptureSignature::Content(fallback) => (dedupe_signature_for_item(&request.item, fallback), None),
+    };
     let mut removed_ids = Vec::new();
+    let mut lan_image = None;
     let action =
         crate::db_runtime::with_shared_app_data_generation(request.app_data_generation, || {
-            process_captured_item_db_request_locked(
+            let mut action = process_captured_item_db_request_locked(
                 request.item,
                 &signature,
+                pixels,
                 request.full_dedupe,
                 request.max_items,
                 &mut removed_ids,
-            )
+            );
+            if let CapturedItemDbAction::Inserted { item } = &mut action {
+                if item.kind == ClipKind::Image {
+                    if let Some(device) = request.lan_device_id.as_deref() {
+                        lan_image = lan_envelope_with_signature(device, item, &signature).map(Box::new);
+                    }
+                    // Even on BLOB fallback the UI only needs the row ID.
+                    item.image_bytes = None;
+                }
+            }
+            action
         })
-        .unwrap_or_else(|| {
-            remove_uninserted_image_file(&cleanup_item);
-            CapturedItemDbAction::RetryableFailure
-        });
+        // No file has been created if the generation gate rejected this job.
+        .unwrap_or(CapturedItemDbAction::RetryableFailure);
     CapturedItemDbReadyResult {
         app_data_generation: request.app_data_generation,
         action,
         removed_ids,
         signature,
+        lan_image,
     }
 }
 
@@ -855,13 +932,14 @@ fn queue_captured_item_add(
     hwnd: HWND,
     state: &AppState,
     item: ClipItem,
-    signature: String,
+    signature: CaptureSignature,
 ) -> bool {
     let request = CapturedItemDbRequest {
         hwnd: hwnd as isize,
         app_data_generation: state.app_data_generation,
         item,
         signature,
+        lan_device_id: state.settings.lan_sync_enabled.then(|| state.settings.lan_device_id.clone()),
         full_dedupe: state.settings.dedupe_filter_enabled,
         max_items: state.settings.max_items,
     };
@@ -892,6 +970,8 @@ pub(super) unsafe fn apply_captured_item_db_ready(hwnd: HWND, payload: CapturedI
 
     let applied = payload.action.applied();
     let database_changed = applied || !payload.removed_ids.is_empty();
+    let inserted_image = matches!(&payload.action,
+        CapturedItemDbAction::Inserted { item } if item.kind == ClipKind::Image);
     let anchor = state.current_scroll_anchor();
     for id in &payload.removed_ids {
         state.remove_cached_item(*id);
@@ -928,7 +1008,9 @@ pub(super) unsafe fn apply_captured_item_db_ready(hwnd: HWND, payload: CapturedI
                 refresh_lan_latest_from_db(&state.settings);
                 return;
             }
-            state.cache_full_item(&item);
+            if item.kind != ClipKind::Image || item.image_path.is_some() {
+                state.cache_full_item(&item);
+            }
             let summary = clip_item_to_summary(&item);
             let visible_query = state.load_state_for_tab(0).query.as_ref();
             let inserted_index = if visible_query.is_some_and(ItemsQuery::is_unfiltered_history) {
@@ -948,14 +1030,32 @@ pub(super) unsafe fn apply_captured_item_db_ready(hwnd: HWND, payload: CapturedI
                 state.sel_idx = inserted_index.unwrap_or(0) as i32;
             }
             state.refilter();
-            maybe_broadcast_lan_clip_item(state, &item, &payload.signature);
+            if !inserted_image {
+                maybe_broadcast_lan_clip_item(state, &item, &payload.signature);
+            }
         }
         CapturedItemDbAction::RetryableFailure => return,
     }
 
     if database_changed {
         sync_peer_windows_from_db(state.hwnd);
-        refresh_lan_latest_from_db(&state.settings);
+        if inserted_image {
+            // A new local capture has no remote origin. Recheck the current
+            // device and sync mode before exposing the worker's prepared data.
+            let latest = payload.lan_image.map(|env| *env).filter(|env| {
+                state.settings.lan_sync_enabled && env.origin_device_id == state.settings.lan_device_id
+            });
+            if let Some(image) = &latest {
+                if state.role == WindowRole::Main
+                    && crate::lan_sync_core::LanSyncMode::from_key(&state.settings.lan_sync_mode).send_automatic()
+                {
+                    lan_sync::broadcast_clip(&state.settings, image.clone());
+                }
+            }
+            lan_sync::set_latest_clip(latest);
+        } else {
+            refresh_lan_latest_from_db(&state.settings);
+        }
     }
     repaint_main_window(hwnd, true);
     play_copy_success_sound_if_enabled(state, applied);
@@ -1069,7 +1169,7 @@ fn read_windows_clipboard_bitmap_rgba() -> Option<(Vec<u8>, usize, usize)> {
         return None;
     }
     let image = image::load_from_memory_with_format(&bitmap_bytes, ImageFormat::Bmp).ok()?;
-    let rgba = image.to_rgba8();
+    let rgba = image.into_rgba8();
     let (width, height) = rgba.dimensions();
     Some((rgba.into_raw(), width as usize, height as usize))
 }
@@ -1125,71 +1225,38 @@ fn bitmap_dimension_pair(width: i32, height: i32) -> Option<(usize, usize)> {
     ))
 }
 
-unsafe fn add_captured_image_item(
+fn queue_captured_image(
     hwnd: HWND,
     state: &mut AppState,
-    bytes: Vec<u8>,
+    source_app: String,
+    sequence: u32,
+    ticket: CaptureImageTicket,
     width: usize,
     height: usize,
-    source_app: &str,
-    sequence: u32,
-) -> bool {
-    if !clipboard_sequence_is_current(sequence) {
-        return false;
+) {
+    if consume_programmatic_clipboard_write(sequence, &ticket.signature)
+        || state.should_skip_transient_duplicate_capture(&ticket.signature, &source_app, sequence)
+    {
+        return;
     }
-    let expected_generation = state.app_data_generation;
-    match crate::db_runtime::with_shared_app_data_generation(expected_generation, || {
-        add_captured_image_item_locked(hwnd, state, bytes, width, height, source_app, sequence)
-    }) {
-        Some(result) => result,
-        None => false,
-    }
-}
-
-unsafe fn add_captured_image_item_locked(
-    hwnd: HWND,
-    state: &mut AppState,
-    bytes: Vec<u8>,
-    width: usize,
-    height: usize,
-    source_app: &str,
-    sequence: u32,
-) -> bool {
-    if !clipboard_sequence_is_current(sequence) {
-        return false;
-    }
-    let sig = image_content_signature(&bytes, width, height);
-    if consume_programmatic_clipboard_write(sequence, &sig) {
-        return true;
-    }
-    if state.should_skip_transient_duplicate_capture(&sig, source_app, sequence) {
-        return true;
-    }
-    let image_path = write_image_bytes_to_output_path(&bytes, width as u32, height as u32);
-    let image_bytes = if image_path.is_none() {
-        Some(bytes)
-    } else {
-        None
-    };
-    let preview = format_local_time_for_image_preview();
-    let candidate = ClipItem {
+    let item = ClipItem {
         phrase_title: String::new(),
         id: 0,
         kind: ClipKind::Image,
-        preview,
+        preview: format_local_time_for_image_preview(),
         text: None,
         rich_text_html: None,
-        source_app: source_app.to_string(),
+        source_app,
         file_paths: None,
-        image_bytes,
-        image_path: image_path.map(|p| p.to_string_lossy().to_string()),
+        image_bytes: None,
+        image_path: None,
         image_width: width,
         image_height: height,
         pinned: false,
         group_id: 0,
         created_at: String::new(),
     };
-    queue_captured_item_add(hwnd, state, candidate, sig)
+    let _ = queue_captured_item_add(hwnd, state, item, CaptureSignature::Image(ticket));
 }
 
 pub(super) fn clipboard_capture_allowed(settings: &AppSettings) -> bool {
@@ -1314,7 +1381,7 @@ pub(super) unsafe fn apply_clipboard_capture_read_ready(hwnd: HWND, lparam: LPAR
                 group_id: 0,
                 created_at: String::new(),
             };
-            let _ = queue_captured_item_add(hwnd, state, candidate, signature);
+            let _ = queue_captured_item_add(hwnd, state, candidate, CaptureSignature::Content(signature));
         }
         ClipboardCaptureReadPayload::Text {
             normalized,
@@ -1366,22 +1433,14 @@ pub(super) unsafe fn apply_clipboard_capture_read_ready(hwnd: HWND, lparam: LPAR
                 group_id: 0,
                 created_at: String::new(),
             };
-            let _ = queue_captured_item_add(hwnd, state, candidate, signature);
+            let _ = queue_captured_item_add(hwnd, state, candidate, CaptureSignature::Content(signature));
         }
         ClipboardCaptureReadPayload::Image {
             bytes,
             width,
             height,
         } => {
-            let _ = add_captured_image_item(
-                hwnd,
-                state,
-                bytes,
-                width,
-                height,
-                source_app.as_str(),
-                sequence,
-            );
+            queue_captured_image(hwnd, state, source_app, sequence, bytes, width, height);
         }
     }
 }
@@ -1416,6 +1475,134 @@ pub(super) unsafe fn capture_clipboard_guarded(hwnd: HWND) {
 #[cfg(test)]
 mod clipboard_helper_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Synthetic 1080p/4K capture through the native message queue and isolated on-disk database"]
+    fn image_capture_ui_latency_and_png_round_trip() {
+        use crate::platform::string::to_wide;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PeekMessageW, PM_REMOVE};
+        let root = PathBuf::from(std::env::var_os("ZSCLIP_TEST_TEMP_ROOT").unwrap());
+        let profile = PathBuf::from(std::env::var_os("ZSCLIP_DATA_DIR").unwrap());
+        assert!(profile.is_absolute() && profile.starts_with(&root) && !profile.exists());
+        assert_eq!(data_dir(), profile);
+        ensure_db();
+        unsafe {
+            let hwnd = platform_window::create_window_ex(
+                0, to_wide("STATIC").as_ptr(), to_wide("Capture test").as_ptr(),
+                WS_POPUP, 0, 0, 100, 100, null_mut(), null_mut(), platform_window::module_handle(), null(),
+            );
+            assert!(!hwnd.is_null());
+            let mut state = Box::new(AppState::new(WindowRole::Main, hwnd, null_mut(), Icons::default(), None));
+            state.settings.copy_success_sound_enabled = false;
+            state.settings.lan_sync_mode = "manual".into();
+            state.settings.lan_device_id = "capture-test".into();
+            platform_window::set_user_data(hwnd, (&mut *state as *mut AppState) as isize);
+            for (index, (width, height)) in [(1920, 1080), (3840, 2160), (3840, 2160)].into_iter().enumerate() {
+                state.settings.lan_sync_enabled = index == 2 && cfg!(feature = "lan-sync");
+                let mut pixels = vec![0u8; width * height * 4];
+                for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+                    let (x, y) = (i % width, i / width);
+                    pixel.copy_from_slice(&[(x / 4) as u8, (y / 3) as u8, (x ^ y ^ index) as u8, 255]);
+                }
+                let signature = image_content_signature(&pixels, width, height);
+                let result = ClipboardCaptureReadResult {
+                    sequence: 0, source_app: "SyntheticCapture.exe".into(),
+                    payload: ClipboardCaptureReadPayload::Image { bytes: pixels, width, height },
+                };
+                let (json, rgba) = clipboard_helper_temp_paths();
+                write_clipboard_helper_result(result, &json, &rgba).unwrap();
+                let started = Instant::now();
+                let result = decode_clipboard_helper_result(&json, &rgba).unwrap();
+                fs::remove_file(&json).unwrap();
+                let ready = ClipboardCaptureReadReady { app_data_generation: state.app_data_generation, result };
+                let prepared = started.elapsed();
+                let raw = Box::into_raw(Box::new(ready)) as isize;
+                let dispatch = Instant::now();
+                apply_clipboard_capture_read_ready(hwnd, raw);
+                let dispatch = dispatch.elapsed();
+                let mut message: MSG = zeroed();
+                while PeekMessageW(&mut message, hwnd, WM_CAPTURED_ITEM_DB_READY, WM_CAPTURED_ITEM_DB_READY, PM_REMOVE) == 0 {
+                    assert!(started.elapsed().as_secs() < 15, "capture worker did not finish");
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                let payload = *Box::from_raw(message.lParam as *mut CapturedItemDbReadyResult);
+                let stored = started.elapsed();
+                assert!(!rgba.exists(), "temporary pixels outlived the database job");
+                assert_eq!(payload.signature, signature);
+                if state.settings.lan_sync_enabled {
+                    let envelope = payload.lan_image.as_ref().expect("prepared LAN image");
+                    assert_eq!(envelope.hash, signature);
+                    assert_eq!(envelope.origin_device_id, "capture-test");
+                    assert!(!envelope.image_png_base64.as_deref().unwrap().is_empty());
+                } else {
+                    assert!(payload.lan_image.is_none());
+                }
+                let CapturedItemDbAction::Inserted { item } = &payload.action else { panic!("missing insert") };
+                let id = item.id;
+                let path = item.image_path.clone().expect("PNG file");
+                assert!(item.image_bytes.is_none());
+                let done = Instant::now();
+                apply_captured_item_db_ready(hwnd, payload);
+                let done = done.elapsed();
+                eprintln!("capture {width}x{height} lan={} prepare_us={} ui_dispatch_us={} stored_us={} ui_finish_us={}",
+                    state.settings.lan_sync_enabled, prepared.as_micros(), dispatch.as_micros(), stored.as_micros(), done.as_micros());
+                assert!(dispatch.as_millis() < 50 && done.as_millis() < 50,
+                    "image processing stalled the window thread: dispatch={dispatch:?}, finish={done:?}");
+                let db_item = db_load_item_full(id).expect("committed image");
+                assert_eq!(db_item.image_path.as_ref(), Some(&path));
+                let (decoded, w, h) = load_image_bytes_from_path(&path).unwrap();
+                assert_eq!((w, h), (width, height));
+                assert_eq!(image_content_signature(&decoded, w, h), signature);
+            }
+            platform_window::set_user_data(hwnd, 0);
+            platform_window::destroy(hwnd);
+        }
+        crate::db_runtime::close_db();
+    }
+
+    #[test]
+    #[ignore = "Uses a fresh synthetic profile to force the database image fallback"]
+    fn image_capture_fallback_dedupe_and_stale_generation() {
+        let root = PathBuf::from(std::env::var_os("ZSCLIP_TEST_TEMP_ROOT").unwrap());
+        let profile = PathBuf::from(std::env::var_os("ZSCLIP_DATA_DIR").unwrap());
+        assert!(profile.is_absolute() && profile.starts_with(&root) && !profile.exists());
+        assert_eq!(data_dir(), profile);
+        let pixels = [1, 2, 3, 4, 5, 6, 7, 255];
+        let make_request = |generation| CapturedItemDbRequest {
+            hwnd: 0,
+            app_data_generation: generation,
+            item: ClipItem {
+                id: 0, kind: ClipKind::Image, phrase_title: String::new(), preview: "test".into(),
+                text: None, rich_text_html: None, source_app: "test.exe".into(), file_paths: None,
+                image_bytes: None, image_path: None, image_width: 2, image_height: 1,
+                pinned: false, group_id: 0, created_at: String::new(),
+            },
+            signature: CaptureSignature::Image({
+                let (_, path) = clipboard_helper_temp_paths();
+                fs::write(&path, pixels).unwrap();
+                CaptureImageTicket::open(&path, 2, 1).unwrap()
+            }),
+            lan_device_id: None, full_dedupe: true, max_items: 500,
+        };
+        let generation = crate::db_runtime::current_app_data_generation();
+        let images = profile.join("images");
+        let stale = process_captured_item_db_request(make_request(generation.wrapping_add(2)));
+        assert!(matches!(stale.action, CapturedItemDbAction::RetryableFailure));
+        assert!(!images.exists());
+        // A file at the directory location makes PNG creation fail deterministically.
+        fs::File::create_new(&images).unwrap();
+        let saved = process_captured_item_db_request(make_request(generation));
+        let CapturedItemDbAction::Inserted { item } = saved.action else { panic!("BLOB not saved") };
+        assert!(item.image_path.is_none() && item.image_bytes.is_none());
+        let loaded = db_load_item_full(item.id).unwrap();
+        assert_eq!(loaded.image_bytes.as_deref(), Some(pixels.as_slice()));
+        fs::remove_file(&images).unwrap();
+        let duplicate = process_captured_item_db_request(make_request(generation));
+        assert!(matches!(duplicate.action, CapturedItemDbAction::Duplicate));
+        assert!(!images.exists(), "a duplicate was unnecessarily encoded");
+        assert_eq!(*IMAGES_IN_FLIGHT.lock().unwrap(), 0);
+        crate::db_runtime::close_db();
+    }
 
     #[test]
     fn release_1014_registered_png_decodes_without_a_bitmap_and_preserves_alpha() {
@@ -1511,7 +1698,7 @@ mod clipboard_helper_tests {
                 text: Some("synthetic-capture-secret".into()), rich_text_html: None, source_app: "test".into(),
                 file_paths: None, image_bytes: None, image_path: None, image_width: 0, image_height: 0,
                 pinned: false, group_id: 0, created_at: String::new() };
-            let action = process_captured_item_db_request_locked(item, "synthetic-signature", false, 100, &mut Vec::new());
+            let action = process_captured_item_db_request_locked(item, "synthetic-signature", None, false, 100, &mut Vec::new());
             assert!(matches!(action, CapturedItemDbAction::Duplicate));
         });
     }
@@ -1575,10 +1762,31 @@ mod clipboard_helper_tests {
                 width,
                 height,
             } => {
-                assert_eq!(bytes, image_bytes);
+                use std::io::Read;
+                let mut ticket = bytes;
+                assert_eq!(ticket.signature, image_content_signature(&image_bytes, width, height));
+                let mut read_back = Vec::new();
+                ticket.file.read_to_end(&mut read_back).unwrap();
+                assert_eq!(read_back, image_bytes);
                 assert_eq!((width, height), (2, 1));
+                drop(ticket);
+                assert!(!rgba_path.exists());
             }
             _ => panic!("expected image clipboard payload"),
         }
+    }
+
+    #[test]
+    fn image_sidecar_rejects_mismatched_lengths_and_reclaims_cancelled_frames() {
+        let (_, path) = clipboard_helper_temp_paths();
+        fs::write(&path, [1, 2, 3]).unwrap();
+        assert!(CaptureImageTicket::open(&path, 1, 1).is_none());
+        assert!(!path.exists());
+        let pixels: Vec<_> = (0..(257 * 65 * 4)).map(|i| i as u8).collect();
+        fs::write(&path, &pixels).unwrap();
+        let ticket = CaptureImageTicket::open(&path, 257, 65).unwrap();
+        assert_eq!(ticket.signature, image_content_signature(&pixels, 257, 65));
+        drop(ticket);
+        assert!(!path.exists());
     }
 }

@@ -404,11 +404,12 @@ mod tests {
     fn main_layout_wheel_scroll_target_clamps_and_preserves_direction() {
         let layout = test_main_layout();
         assert_eq!(layout.max_scroll(30), 400);
-        assert_eq!(layout.wheel_scroll_target(100, 30, 120), 60);
-        assert_eq!(layout.wheel_scroll_target(100, 30, -120), 140);
-        assert_eq!(layout.wheel_scroll_target(10, 30, 120), 0);
-        assert_eq!(layout.wheel_scroll_target(390, 30, -120), 400);
-        assert_eq!(layout.wheel_scroll_target(100, 5, -120), 0);
+        let target = |y, len, delta| layout.scroll_update_for_wheel(y, len, delta, &mut 0).scroll_y;
+        assert_eq!(target(100, 30, 120), 60);
+        assert_eq!(target(100, 30, -120), 140);
+        assert_eq!(target(10, 30, 120), 0);
+        assert_eq!(target(390, 30, -120), 400);
+        assert_eq!(target(100, 5, -120), 0);
     }
 
     #[test]

@@ -2,6 +2,7 @@ use super::prelude::*;
 
 const HIDDEN_MEMORY_RECLAIM_DELAY_MS: u32 = 800;
 const HIDDEN_MEMORY_RECLAIM_RETRY_MS: u32 = 1_000;
+const IDLE_WORKING_SET_DELAY_MS: u32 = 60_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HiddenWorkingSetTrimResult {
@@ -139,6 +140,7 @@ pub(super) unsafe fn trim_hidden_process_working_set() -> HiddenWorkingSetTrimRe
 }
 
 pub(super) unsafe fn schedule_hidden_memory_reclaim(hwnd: HWND, state: &mut AppState) {
+    cancel_idle_working_set_trim();
     start_flagged_timer(
         hwnd,
         ID_TIMER_HIDDEN_RECLAIM,
@@ -157,6 +159,7 @@ pub(super) unsafe fn retry_hidden_memory_reclaim(hwnd: HWND, state: &mut AppStat
 }
 
 pub(super) unsafe fn cancel_hidden_memory_reclaim(hwnd: HWND, state: &mut AppState) {
+    cancel_idle_working_set_trim();
     stop_flagged_timer(
         hwnd,
         ID_TIMER_HIDDEN_RECLAIM,
@@ -164,10 +167,26 @@ pub(super) unsafe fn cancel_hidden_memory_reclaim(hwnd: HWND, state: &mut AppSta
     );
 }
 
-pub(super) unsafe fn show_main_scrollbar_feedback(hwnd: HWND, state: &mut AppState, erase: bool) {
+// Drop large image / paint caches promptly. EmptyWorkingSet also evicts the
+// input hooks and UI code, so defer that process-wide step until a quiet minute.
+pub(super) fn schedule_idle_working_set_trim() {
+    let owner = main_window_hwnd();
+    if !owner.is_null() {
+        timer::start(owner, ID_TIMER_IDLE_WORKING_SET, IDLE_WORKING_SET_DELAY_MS);
+    }
+}
+
+fn cancel_idle_working_set_trim() {
+    let owner = main_window_hwnd();
+    if !owner.is_null() {
+        timer::stop(owner, ID_TIMER_IDLE_WORKING_SET);
+    }
+}
+
+pub(super) unsafe fn show_main_scrollbar_feedback(hwnd: HWND, state: &mut AppState) {
     state.scroll_fade_alpha = 255;
     start_flagged_timer(hwnd, ID_TIMER_SCROLL_FADE, 50, &mut state.scroll_fade_timer);
-    repaint_main_window(hwnd, erase);
+    super::main_window_host::repaint_main_window_area(hwnd, Some(state.layout().list_rect()), false);
 }
 
 pub(super) fn main_layout_for_dpi(dpi: u32) -> MainUiLayout {
@@ -355,6 +374,7 @@ unsafe fn handle_main_destroy(hwnd: HWND, state: &mut AppState) {
         WindowRole::Main => {
             save_state_settings(state);
             timer::stop(hwnd, ID_TIMER_STARTUP_RECOVERY);
+            timer::stop(hwnd, ID_TIMER_IDLE_WORKING_SET);
             timer::stop(hwnd, ID_TIMER_VV_WATCH);
             timer::stop(hwnd, ID_TIMER_VV_SHOW);
             timer::stop(hwnd, ID_TIMER_PASTE);
@@ -377,7 +397,8 @@ unsafe fn handle_main_destroy(hwnd: HWND, state: &mut AppState) {
             unregister_clipboard_listener_for(hwnd, state);
             unregister_hotkey_for(hwnd, state);
             unregister_plain_paste_hotkey_for(hwnd, state);
-            remove_tray_icon(hwnd);
+            // Disconnect and remove the icon while its owner HWND is valid.
+            state.tray_worker.take();
             let quick = quick_window_hwnd();
             if quick != hwnd && platform_window::exists(quick) {
                 destroy_main_window(quick);
@@ -504,8 +525,9 @@ pub(crate) unsafe fn refresh_main_window_layout_for_monitor(
     forced_dpi: Option<u32>,
 ) {
     let dpi = forced_dpi.unwrap_or_else(|| main_window_layout_dpi(hwnd));
-    let _ = sync_main_window_dpi(state, dpi);
-    refresh_search_font(state);
+    if sync_main_window_dpi(state, dpi) || state.search_font.is_null() {
+        refresh_search_font(state);
+    }
     layout_children(hwnd);
     repaint_main_window(hwnd, true);
 }

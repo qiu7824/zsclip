@@ -37,7 +37,7 @@ use crate::platform::ui_event as platform_ui_event;
 use crate::platform::window as platform_window;
 use crate::settings_model::{
     settings_child_visible_in_viewport, settings_toggle_row_layout_for_rect,
-    settings_viewport_mask_rect_for_window, settings_viewport_rect_for_window,
+    settings_viewport_rect_for_window,
     SettingsControlState, SettingsDropdownInteractionState, SettingsDropdownPopupLayout,
     SettingsPage, SettingsScrollControlState, SettingsToggleRowLayout, SettingsUiModel,
     SETTINGS_DROPDOWN_PAD, SETTINGS_PAGE_COUNT, SETTINGS_VIEWPORT_MASK_H,
@@ -606,10 +606,6 @@ impl SettingsUiRegistry {
 
 pub fn settings_viewport_rect(window_rc: &RECT) -> RECT {
     settings_viewport_rect_for_window(window_rc.into()).into()
-}
-
-pub fn settings_viewport_mask_rect(window_rc: &RECT) -> RECT {
-    settings_viewport_mask_rect_for_window(window_rc.into()).into()
 }
 
 pub fn settings_child_visible(new_y: i32, h: i32, viewport: &RECT) -> bool {

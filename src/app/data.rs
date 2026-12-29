@@ -525,13 +525,37 @@ pub(super) fn file_paths_signature(paths: &[String]) -> String {
     }
 }
 
-fn crc32_signature<const N: usize>(parts: [&[u8]; N]) -> String {
+fn signature_prefix<const N: usize>(parts: [&[u8]; N]) -> crc32fast::Hasher {
     let mut hasher = crc32fast::Hasher::new();
     for part in parts {
         hasher.update(&(part.len() as u64).to_le_bytes());
         hasher.update(part);
     }
-    format!("crc:{:08x}", hasher.finalize())
+    hasher
+}
+
+fn crc32_signature<const N: usize>(parts: [&[u8]; N]) -> String {
+    format!("crc:{:08x}", signature_prefix(parts).finalize())
+}
+
+/// Keep the exact length-prefixed signature used for in-memory images.
+pub(super) fn image_file_signature(file: &mut fs::File, width: usize, height: usize) -> Option<String> {
+    use std::io::{Read, Seek};
+    let len = width.checked_mul(height)?.checked_mul(4)?;
+    let mut hash = signature_prefix([
+        b"image".as_slice(), &(width as u64).to_le_bytes(), &(height as u64).to_le_bytes(),
+    ]);
+    hash.update(&(len as u64).to_le_bytes());
+    let mut buffer = vec![0; len.min(64 * 1024)];
+    let mut remaining = len;
+    while remaining > 0 {
+        let n = remaining.min(buffer.len());
+        file.read_exact(&mut buffer[..n]).ok()?;
+        hash.update(&buffer[..n]);
+        remaining -= n;
+    }
+    file.rewind().ok()?;
+    Some(format!("crc:{:08x}", hash.finalize()))
 }
 
 pub(super) fn dedupe_signature_for_item(item: &ClipItem, fallback_signature: &str) -> String {
@@ -655,9 +679,14 @@ pub(super) fn output_image_path() -> PathBuf {
     ))
 }
 
+pub(super) enum PngSource<'a> {
+    Pixels(&'a [u8]),
+    Capture(&'a mut fs::File),
+}
+
 fn write_image_bytes_to_file(
     file: std::fs::File,
-    bytes: &[u8],
+    source: PngSource<'_>,
     width: u32,
     height: u32,
 ) -> Option<()> {
@@ -668,8 +697,24 @@ fn write_image_bytes_to_file(
     let mut encoder = png::Encoder::new(writer, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    let expected = u64::from(width).checked_mul(u64::from(height))?.checked_mul(4)?;
+    if matches!(source, PngSource::Capture(_)) && expected >= 1024 * 1024 {
+        // Screenshots have many vertically repeated pixels. A fixed lossless
+        // filter avoids evaluating five alternatives for every scanline.
+        encoder.set_filter(png::Filter::Up);
+        encoder.set_deflate_compression(png::DeflateCompression::Level(1));
+    }
     let mut png_writer = encoder.write_header().ok()?;
-    png_writer.write_image_data(bytes).ok()?;
+    match source {
+        PngSource::Pixels(bytes) => png_writer.write_image_data(bytes).ok()?,
+        PngSource::Capture(pixels) => {
+            let mut stream = png_writer.stream_writer_with_size(64 * 1024).ok()?;
+            if std::io::copy(pixels, &mut stream).ok()? != expected {
+                return None;
+            }
+            stream.finish().ok()?;
+        }
+    }
     png_writer.finish().ok()?;
     sync_file.sync_all().ok()?;
     Some(())
@@ -684,7 +729,7 @@ pub(super) fn write_image_bytes_to_path(
     use std::fs::File;
 
     let file = File::create(out).ok()?;
-    if write_image_bytes_to_file(file, bytes, width, height).is_none() {
+    if write_image_bytes_to_file(file, PngSource::Pixels(bytes), width, height).is_none() {
         let _ = fs::remove_file(out);
         return None;
     }
@@ -693,6 +738,14 @@ pub(super) fn write_image_bytes_to_path(
 
 pub(super) fn write_image_bytes_to_output_path(
     bytes: &[u8],
+    width: u32,
+    height: u32,
+) -> Option<PathBuf> {
+    write_new_image_file(PngSource::Pixels(bytes), width, height)
+}
+
+pub(super) fn write_new_image_file(
+    source: PngSource<'_>,
     width: u32,
     height: u32,
 ) -> Option<PathBuf> {
@@ -707,7 +760,7 @@ pub(super) fn write_image_bytes_to_output_path(
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(_) => return None,
         };
-        if write_image_bytes_to_file(file, bytes, width, height).is_some() {
+        if write_image_bytes_to_file(file, source, width, height).is_some() {
             return Some(out);
         }
         let _ = fs::remove_file(out);
@@ -1468,7 +1521,7 @@ pub(super) fn db_insert_item_with_lan_origin(category:i64,item:&ClipItem,signatu
     let rich_text_html = item.rich_text_html.as_deref().and_then(crate::db_runtime::sanitize_rich_text_html);
     let source_app = item.source_app.clone();
     let file_paths = item.file_paths.as_ref().map(|paths| paths.join("\n"));
-    let image_data = item.image_bytes.clone();
+    let image_data = item.image_bytes.as_deref();
     let image_path = item.image_path.clone();
     with_db_mut(|conn| {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

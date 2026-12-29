@@ -54,16 +54,9 @@ pub(super) unsafe fn settings_repos_controls(
     platform_window::defer_move_windows(&st.scroll_moves);
 
     if redraw_children {
-        for slot in st.ui.scroll_ctrls_for_page(st.cur_page) {
-            let hchild = slot.hwnd;
-            let oy = slot.bounds.top;
-            let oh = slot.bounds.bottom - slot.bounds.top;
-            if hchild.is_null() {
-                continue;
-            }
-            let new_y = oy - st.content_scroll_y;
-            if slot.visible && settings_child_visible(new_y, oh, &viewport) {
-                platform_gdi::invalidate_rect(hchild, null(), 0);
+        for moved in &st.scroll_moves {
+            if moved.visible {
+                platform_gdi::invalidate_rect(moved.hwnd, null(), 0);
             }
         }
     }

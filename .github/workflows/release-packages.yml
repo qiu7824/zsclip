@@ -9,7 +9,7 @@ on:
       version:
         description: "Release version to build"
         required: false
-        default: "1.0.15"
+        default: "1.0.16"
       publish_existing_tag:
         description: "Retry packaging an existing, unpublished tag using the workflow on main"
         type: boolean
@@ -221,7 +221,9 @@ jobs:
           PrivilegesRequired=admin
           OutputDir={#MyOutputDir}
           OutputBaseFilename=zsclip-v{#MyAppVersion}-setup
-          Compression=lzma2/max
+          Compression=lzma2/ultra64
+          LZMADictionarySize=8192
+          LZMANumFastBytes=273
           SolidCompression=yes
           WizardStyle=modern
           UninstallDisplayName={#MyAppName}

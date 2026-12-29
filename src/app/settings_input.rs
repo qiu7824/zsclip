@@ -2,6 +2,13 @@ use super::prelude::*;
 use crate::win_system_params::SETTINGS_CLASS;
 
 pub(super) unsafe fn dismiss_settings_dropdown_for_message(message: &MSG) -> bool {
+    let escape = message.message == WM_KEYDOWN && hotkey::is_escape_vk(message.wParam as u32);
+    if !escape && !matches!(
+        message.message,
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL
+    ) {
+        return false;
+    }
     let root = platform_window::root_ancestor(message.hwnd);
     if platform_window::class_name(root) != SETTINGS_CLASS {
         return false;
@@ -10,15 +17,7 @@ pub(super) unsafe fn dismiss_settings_dropdown_for_message(message: &MSG) -> boo
     if ptr.is_null() || !settings_dropdown_popup_exists((*ptr).dropdown_popup) {
         return false;
     }
-    let escape = message.message == WM_KEYDOWN && hotkey::is_escape_vk(message.wParam as u32);
-    if escape
-        || matches!(
-            message.message,
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL
-        )
-    {
-        close_settings_dropdown_popup(&mut *ptr);
-    }
+    close_settings_dropdown_popup(&mut *ptr);
     escape
 }
 

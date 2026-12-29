@@ -12,17 +12,17 @@ pub(super) unsafe fn handle_mouse_wheel(hwnd: HWND, delta: i32) {
         return;
     }
     let state = &mut *ptr;
-    let update =
-        state
-            .layout()
-            .scroll_update_for_wheel(state.scroll_y, state.visible_count(), delta);
-    state.list.apply_scroll_update(update);
-    if update.changed {
-        note_scroll_time_hint(state);
-        hide_hover_preview();
+    let update = state.layout().scroll_update_for_wheel(
+        state.scroll_y, state.visible_count(), delta, &mut state.scroll_wheel_remainder,
+    );
+    if !update.changed {
+        return;
     }
+    state.list.apply_scroll_update(update);
+    note_scroll_time_hint(state);
+    hide_hover_preview();
     state.maybe_request_more_for_active_tab();
-    show_main_scrollbar_feedback(hwnd, state, true);
+    show_main_scrollbar_feedback(hwnd, state);
 }
 
 pub(super) unsafe fn handle_mouse_move(hwnd: HWND, position: UiPoint) {
@@ -82,7 +82,7 @@ pub(super) unsafe fn handle_mouse_move(hwnd: HWND, position: UiPoint) {
                 hide_hover_preview();
             }
             state.maybe_request_more_for_active_tab();
-            show_main_scrollbar_feedback(hwnd, state, false);
+            show_main_scrollbar_feedback(hwnd, state);
             return;
         }
     }
@@ -131,7 +131,7 @@ pub(super) unsafe fn handle_mouse_move(hwnd: HWND, position: UiPoint) {
         state.hover_quick_action=quick_hover;
         // 悬停时立即显示滚动条（满透明）
         if hover.show_scrollbar_feedback {
-            show_main_scrollbar_feedback(hwnd, state, false);
+            show_main_scrollbar_feedback(hwnd, state);
         }
 
         if hover.row_changed {
@@ -229,7 +229,7 @@ pub(super) unsafe fn handle_lbutton_down(hwnd: HWND, position: UiPoint) {
         MainPointerDownTarget::ScrollbarThumb => {
             apply_main_pointer_down_state_plan(state, down_state_plan);
             note_scroll_time_hint(state);
-            show_main_scrollbar_feedback(hwnd, state, false);
+            show_main_scrollbar_feedback(hwnd, state);
             capture_main_pointer(hwnd);
             return;
         }
@@ -246,7 +246,7 @@ pub(super) unsafe fn handle_lbutton_down(hwnd: HWND, position: UiPoint) {
                     hide_hover_preview();
                 }
                 state.maybe_request_more_for_active_tab();
-                show_main_scrollbar_feedback(hwnd, state, false);
+                show_main_scrollbar_feedback(hwnd, state);
             }
             return;
         }
@@ -375,7 +375,7 @@ pub(super) unsafe fn handle_lbutton_up(hwnd: HWND, position: UiPoint) {
             state.list.apply_scroll_to_top_release_plan(plan);
             state.down_to_top = plan.down_scroll_to_top;
             if plan.show_scrollbar_feedback {
-                show_main_scrollbar_feedback(hwnd, state, false);
+                show_main_scrollbar_feedback(hwnd, state);
             }
             repaint_main_window(hwnd, false);
             return;

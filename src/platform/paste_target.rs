@@ -403,8 +403,6 @@ impl NativePasteTargetHost for WindowsPasteTargetHost {
         {
             return true;
         }
-        let text_input_capabilities = self.paste_target_text_input_capabilities(focus);
-
         if is_telegram_process(&process_name) {
             return true;
         }
@@ -415,7 +413,6 @@ impl NativePasteTargetHost for WindowsPasteTargetHost {
                 || has_default_ime_window(focus)
                 || !info.hwndCaret.is_null()
                 || has_accessible_caret(focus)
-                || text_input_capabilities.accepts_text_input()
             {
                 return true;
             }
@@ -449,7 +446,9 @@ impl NativePasteTargetHost for WindowsPasteTargetHost {
         if word_target_is_text_input_ready(&process_name, &target_cls, &focus_cls) {
             return true;
         }
-        if text_input_capabilities.accepts_text_input() {
+        // A cross-process WM_GETDLGCODE can wait for the other application's
+        // UI thread. Skip it for known editors and native caret owners.
+        if !info.hwndCaret.is_null() || self.paste_target_text_input_capabilities(focus).accepts_text_input() {
             return true;
         }
         if has_default_ime_window(focus)
@@ -460,10 +459,7 @@ impl NativePasteTargetHost for WindowsPasteTargetHost {
         {
             return true;
         }
-        if has_accessible_caret(focus) {
-            return true;
-        }
-        !info.hwndCaret.is_null()
+        has_accessible_caret(focus)
     }
 
     fn send_paste_shortcut(&mut self, target: Self::Handle) -> bool {
@@ -523,6 +519,35 @@ mod tests {
         let ready = WindowsPasteTargetHost::new().paste_target_text_input_ready(target);
         eprintln!("Weixin readiness: target={raw:x} class={} focus={:x} ready={ready}", identity.class_name(target), focus as usize);
         assert!(ready, "The observed foreground Weixin main frame was rejected");
+    }
+
+    #[test]
+    fn vv_recognizes_a_native_edit_without_a_synchronous_dialog_probe() {
+        use super::*;
+        use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+        unsafe extern "system" fn count_probes(
+            hwnd: HWND, message: u32, wp: usize, lp: isize, _: usize, count: usize,
+        ) -> isize {
+            if message == WM_GETDLGCODE {
+                *(count as *mut u32) += 1;
+            }
+            DefSubclassProc(hwnd, message, wp, lp)
+        }
+        unsafe {
+            let mut probes = 0u32;
+            let edit = CreateWindowExW(
+                0, to_wide("EDIT").as_ptr(), std::ptr::null(), WS_POPUP, 0, 0, 100, 24,
+                std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null(),
+            );
+            assert!(!edit.is_null());
+            let installed = SetWindowSubclass(edit, Some(count_probes), 1, &mut probes as *mut u32 as usize);
+            let ready = WindowsPasteTargetHost::new().paste_target_text_input_ready(edit);
+            DestroyWindow(edit);
+            assert_ne!(installed, 0);
+            assert!(ready);
+            assert_eq!(probes, 0);
+        }
     }
 
     #[test]

@@ -4,6 +4,85 @@ use crate::platform::string::to_wide;
 struct HiddenSettingsSurface(HWND);
 
 #[test]
+#[ignore = "Off-screen native settings scroll in an isolated profile, both themes"]
+fn settings_scroll_keeps_the_sidebar_divider_pixel_stable() {
+    struct Window(HWND);
+    impl Drop for Window {
+        fn drop(&mut self) { platform_window::destroy(self.0); }
+    }
+    crate::db_runtime::with_test_db(|| unsafe {
+        let class = to_wide("ZSClipSettingsScrollFixture");
+        platform_window::register_class_ex(&WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(settings_wnd_proc),
+            hInstance: platform_window::module_handle(),
+            lpszClassName: class.as_ptr(),
+            ..std::mem::zeroed()
+        });
+        let hwnd = platform_window::create_window_ex(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_COMPOSITED, class.as_ptr(),
+            to_wide("Settings scroll fixture").as_ptr(), WS_POPUP | WS_CLIPCHILDREN,
+            -16000, -16000, 1080, 620, null_mut(), null_mut(), platform_window::module_handle(), null(),
+        );
+        assert!(!hwnd.is_null());
+        let _window = Window(hwnd);
+        platform_window::show_no_activate(hwnd);
+        let ptr = platform_window::user_data(hwnd) as *mut SettingsWndState;
+        assert!(!ptr.is_null());
+        settings_show_page(hwnd, &mut *ptr, SettingsPage::Appearance.index());
+        let client = platform_window::client_rect(hwnd).unwrap();
+        let plan = settings_chrome_render_plan(client.into());
+        let divider = |st: &SettingsWndState| {
+            let pixels = st.paint_buffer.snapshot_rgba(client.right, client.bottom).unwrap();
+            (plan.viewport_mask_rect.top..client.bottom).map(|y| {
+                let i = ((y * client.right + plan.divider_x) * 4) as usize;
+                [pixels[i], pixels[i + 1], pixels[i + 2]]
+            }).collect::<Vec<_>>()
+        };
+        let mut changed = 0;
+        for dark in [false, true] {
+            platform_appearance::set_dark_mode_enabled(dark);
+            handle_settings_theme_changed(hwnd);
+            settings_scroll_to(hwnd, &mut *ptr, 0);
+            platform_gdi::invalidate_rect(hwnd, null(), 0);
+            paint_settings_window(hwnd);
+            let initial = divider(&*ptr);
+            let stroke = Theme::default().stroke;
+            let rgb = [stroke as u8, (stroke >> 8) as u8, (stroke >> 16) as u8];
+            assert!(initial.iter().all(|pixel| *pixel == rgb), "full paint lost the divider");
+            let started = std::time::Instant::now();
+            handle_settings_mouse_wheel(hwnd, -120);
+            let mut frames = 0;
+            while (*ptr).scroll_frame_posted {
+                handle_settings_scroll_frame(hwnd);
+                let mut dirty = zeroed();
+                assert_ne!(windows_sys::Win32::Graphics::Gdi::GetUpdateRect(hwnd, &mut dirty, 0), 0);
+                assert!(dirty.left > plan.divider_x, "scroll invalidated the fixed sidebar");
+                paint_settings_window(hwnd);
+                frames += 1;
+                assert!(frames < 30);
+            }
+            eprintln!("settings scroll dark={dark} frames={frames} work_us={}", started.elapsed().as_micros());
+            assert_eq!((*ptr).content_scroll_y, settings_scale(60));
+            handle_settings_mouse_wheel(hwnd, -120);
+            handle_settings_scroll_frame(hwnd);
+            let turning_point = (*ptr).content_scroll_y;
+            handle_settings_mouse_wheel(hwnd, 120);
+            handle_settings_scroll_frame(hwnd);
+            assert!((*ptr).content_scroll_y < turning_point, "wheel reversed while queued");
+            cancel_settings_scroll_frame(hwnd, &mut *ptr);
+            for y in [60, 140, 85, 0] {
+                settings_scroll_to(hwnd, &mut *ptr, settings_scale(y));
+                paint_settings_window(hwnd);
+                changed += divider(&*ptr).iter().zip(&initial).filter(|(a, b)| a != b).count();
+            }
+        }
+        assert_eq!(changed, 0, "scroll damaged the sidebar divider");
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 #[ignore = "Renders all settings pages off-screen in dark mode using an isolated profile"]
 fn settings_dark_pages_refresh_native_fields_and_capture_surface_colors() {
     use std::path::PathBuf;
@@ -690,6 +769,27 @@ fn panel_state(role: WindowRole) -> AppState {
     state.search_text.clear();
     state.ui_dpi = 96;
     state
+}
+
+#[test]
+fn initial_size_notification_reuses_settings_controls_and_preserves_pending_edits() {
+    unsafe {
+        let surface = HiddenSettingsSurface::new();
+        let hwnd = surface.0;
+        let ptr = platform_window::user_data(hwnd) as *mut SettingsWndState;
+        let client = platform_window::client_rect(hwnd).unwrap();
+        let size = UiSize { width: client.right, height: client.bottom };
+        let control = (*ptr).chk_tray_icon;
+        assert!(!control.is_null());
+        handle_settings_window_size(hwnd, size, false);
+        assert_eq!((*ptr).chk_tray_icon, control);
+        settings_show_page(hwnd, &mut *ptr, SettingsPage::Appearance.index());
+        let edit = (*ptr).ed_dx;
+        settings_set_text(edit, "23");
+        handle_settings_window_size(hwnd, size, false);
+        assert_eq!((*ptr).ed_dx, edit);
+        assert_eq!(settings_host_text(edit), "23");
+    }
 }
 
 #[test]

@@ -5,18 +5,17 @@ pub(crate) fn run() -> AppResult<()> {
     let mutex_name = crate::platform::relaunch::instance_mutex_name();
     let (_single_instance_mutex, already_running) =
         platform_process::create_named_mutex(&mutex_name);
+    let show_settings = std::env::args_os().any(|arg| arg == "--settings");
     if already_running {
-        let boot_settings = load_settings();
-        // 已有实例：找到主窗口并激活
+        // Relaunching must work even when the tray and hotkey are disabled.
         let hwnd = platform_window::find_window_by_class(WindowRole::Main.class_name());
         if !hwnd.is_null() {
-            let mut main_window_host = WindowsMainWindowHost::new(Some(wnd_proc));
-            if !boot_settings.tray_icon_enabled && !close_to_tray_enabled(&boot_settings) {
-                main_window_host.close_main_window(hwnd);
-            } else {
-                main_window_host.restore_main_window(hwnd);
-                main_window_host.foreground_main_window(hwnd);
+            if show_settings && platform_window::post_hwnd_message(hwnd, WM_OPEN_SETTINGS, 0, 0) {
+                return Ok(());
             }
+            let mut main_window_host = WindowsMainWindowHost::new(Some(wnd_proc));
+            main_window_host.restore_main_window(hwnd);
+            main_window_host.foreground_main_window(hwnd);
         }
         return Ok(());
     }
@@ -56,7 +55,7 @@ pub(crate) fn run() -> AppResult<()> {
             return Err(io::Error::last_os_error());
         }
 
-        if std::env::args().any(|argument| argument == "--settings") {
+        if show_settings {
             open_settings_window(main_window_hwnd());
         }
 
@@ -107,6 +106,10 @@ pub(super) unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_OPEN_SETTINGS {
+        open_settings_window(hwnd);
+        return 0;
+    }
     if msg == WM_TOGGLE_NOTES {
         let ptr = get_state_ptr(hwnd);
         if !ptr.is_null() && (*ptr).settings.notes_plugin_enabled { super::notes_window::toggle(); }
@@ -293,7 +296,6 @@ pub(super) unsafe fn on_create(hwnd: HWND, create_params: WindowCreateParams) ->
     };
 
     let icons = load_icons();
-    let tray_icon = icons.app;
     if icons.app != 0 {
         WindowsMainWindowHost::new(Some(wnd_proc)).set_main_window_app_icon(
             hwnd,
@@ -315,6 +317,9 @@ pub(super) unsafe fn on_create(hwnd: HWND, create_params: WindowCreateParams) ->
     set_window_host(role, hwnd);
     let _ = dispatch_main_ui_event(hwnd, UiEvent::Lifecycle(LifecycleEvent::Mount));
     if let Some(state) = unsafe { get_state_mut(hwnd) } {
+        if role == WindowRole::Main {
+            sync_main_tray_icon(hwnd, state);
+        }
         refresh_search_theme_resources(state);
         refresh_search_font(state);
         ensure_db();
@@ -347,15 +352,8 @@ pub(super) unsafe fn on_create(hwnd: HWND, create_params: WindowCreateParams) ->
         }
     }
     WindowsMainWindowHost::new(Some(wnd_proc)).apply_main_window_appearance(hwnd);
-    if role == WindowRole::Main {
-        if let Some(state) = unsafe { get_state_mut(hwnd) } {
-            sync_main_tray_icon(hwnd, state);
-        } else if tray_icon != 0 {
-            add_tray_icon_localized(hwnd, tray_icon);
-        }
-    } else {
+    if role != WindowRole::Main {
         WindowsMainWindowHost::new(Some(wnd_proc)).set_main_window_activation_policy(hwnd, false);
-        refresh_low_level_input_hooks();
     }
     refresh_low_level_input_hooks();
     layout_children(hwnd);

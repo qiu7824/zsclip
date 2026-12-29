@@ -314,13 +314,20 @@ pub(super) unsafe extern "system" fn vv_keyboard_hook_proc(
     if mode_change {
         vv_reset_trigger(&mut hook);
     }
+    // Even an inactive session must see repeats and owned key releases, but
+    // ordinary typing does not require querying another thread's GUI focus.
+    let needs_target = hook.session.active() || (event.down && event.vk_code == hook.trigger_vk);
     let identity_host = WindowsWindowIdentityHost::new();
-    let fg = identity_host.foreground_handle();
-    let focus = vv_current_focus(fg);
+    let (fg, focus) = if needs_target {
+        let fg = identity_host.foreground_handle();
+        (fg, vv_current_focus(fg))
+    } else {
+        (null_mut(), null_mut())
+    };
     let menu_active = hook.popup_menu_active;
-    let modifiers = hotkey::command_modifier_pressed()
+    let modifiers = needs_target && (hotkey::command_modifier_pressed()
         || hotkey::shift_pressed()
-        || matches!(event.vk_code,0x10..=0x12|0x5b|0x5c|0xa0..=0xa5);
+        || matches!(event.vk_code,0x10..=0x12|0x5b|0x5c|0xa0..=0xa5));
     let same = (menu_active && hotkey::is_escape_vk(event.vk_code))
         || hook.session.target == fg as usize && hook.session.focus == focus as usize;
     // Menus retain their own keyboard navigation; owned releases still go through the session.
@@ -377,8 +384,9 @@ pub(super) unsafe extern "system" fn vv_keyboard_hook_proc(
     } else {
         return platform_hook::call_next(code, wparam, lparam);
     }
-    if modifiers || !identity_host.exists(fg) || vv_target_is_ignored(fg, main) {
+    if !needs_target || modifiers || !identity_host.exists(fg) || vv_target_is_ignored(fg, main) {
         vv_reset_trigger(&mut hook);
+        drop(hook);
         return platform_hook::call_next(code, wparam, lparam);
     }
     if event.vk_code == hook.trigger_vk {

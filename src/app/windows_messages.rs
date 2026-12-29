@@ -26,6 +26,7 @@ pub(super) const WM_SETTINGS_SCROLL_FRAME: u32 = WM_APP + 92;
 pub(super) const WM_PASTE_FAILURE_HELP: u32 = WM_APP + 93;
 pub(super) const WM_MAIN_COMMANDS_READY: u32 = WM_APP + 94;
 pub(super) const WM_TOGGLE_NOTES: u32 = WM_APP + 95;
+pub(super) const WM_OPEN_SETTINGS: u32 = WM_APP + 96;
 pub(crate) const WM_TRAYICON: u32 = WM_APP + 1;
 
 pub(super) enum MainWindowHostEvent {
@@ -90,7 +91,7 @@ pub(super) fn main_application_event_from_window_message(
     wparam: usize,
     lparam: isize,
 ) -> Option<UiEvent> {
-    if msg == taskbar_created_message() {
+    if msg != 0 && msg == taskbar_created_message() {
         return Some(UiEvent::Application(
             ApplicationEvent::ShellIntegrationRestored,
         ));

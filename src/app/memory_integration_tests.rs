@@ -400,6 +400,120 @@ fn png_preview_peak_memory() {
 }
 
 #[test]
+#[ignore = "Off-screen host, verifies that rapid reopen cancels process-wide trimming"]
+fn hidden_cache_release_defers_working_set_trim_until_idle() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::KillTimer;
+    crate::db_runtime::with_test_db(|| unsafe {
+        let mut fixture = Fixture::new();
+        fixture.seed_cache();
+        let hwnd = fixture.main;
+        schedule_hidden_memory_reclaim(hwnd, &mut fixture.main_state);
+        pump_for(Duration::from_millis(1050));
+        assert!(fixture.main_state.payload_cache.get(91001).is_none());
+        assert_ne!(KillTimer(hwnd, ID_TIMER_IDLE_WORKING_SET), 0, "expected deferred trim");
+        schedule_idle_working_set_trim();
+        handle_main_lifecycle_event(fixture.quick, LifecycleEvent::Resume);
+        assert_eq!(KillTimer(hwnd, ID_TIMER_IDLE_WORKING_SET), 0, "reopen must cancel the trim");
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+#[ignore = "Requires an interactive Explorer session, creates only a temporary test tray icon"]
+fn tray_recovers_after_shell_loss_without_touching_other_icons() {
+    fn wait_for(expected: bool, hwnd: HWND) {
+        let start = Instant::now();
+        while crate::platform::tray_icon::is_registered(hwnd, TRAY_UID) != expected {
+            assert!(start.elapsed() < Duration::from_secs(5), "expected tray presence {expected}");
+            unsafe { pump_for(Duration::from_millis(20)) };
+        }
+    }
+
+    crate::db_runtime::with_test_db(|| unsafe {
+        let mut fixture = Fixture::new();
+        let hwnd = fixture.main;
+        let state = &mut fixture.main_state;
+        state.settings.tray_icon_enabled = true;
+        // Avoid registering a live clipboard listener when exercising startup recovery.
+        state.clipboard_listener_registered = true;
+        state.tray_worker = Some(TrayWorker::start(hwnd, Duration::from_millis(400)).unwrap());
+        sync_main_tray_icon(hwnd, state);
+        wait_for(true, hwnd);
+        // Lose just this registration, with no broadcast and no startup timer.
+        assert_eq!(state.startup_recovery_ticks, 0);
+        remove_tray_icon(hwnd);
+        wait_for(false, hwnd);
+        wait_for(true, hwnd);
+        // An Explorer broadcast must also force repair without waiting for a probe.
+        remove_tray_icon(hwnd);
+        wait_for(false, hwnd);
+        super::main_entry::wnd_proc(hwnd, taskbar_created_message(), 0, 0);
+        wait_for(true, hwnd);
+        for enabled in [false, true, false] {
+            state.settings.tray_icon_enabled = enabled;
+            sync_main_tray_icon(hwnd, state);
+        }
+        wait_for(false, hwnd);
+        pump_for(Duration::from_millis(550));
+        assert!(!crate::platform::tray_icon::is_registered(hwnd, TRAY_UID));
+        state.settings.tray_icon_enabled = true;
+        sync_main_tray_icon(hwnd, state);
+        wait_for(true, hwnd);
+        state.tray_worker.take();
+        wait_for(false, hwnd);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+#[ignore = "Off-screen panel, synthetic records and precision wheel input"]
+fn main_panel_precision_wheel_matches_one_notch_and_repaints_only_the_list() {
+    crate::db_runtime::with_test_db(|| unsafe {
+        let mut fixture = Fixture::new();
+        let hwnd = fixture.main;
+        let state = &mut fixture.main_state;
+        state.records = (1..=2000).map(|id| ClipItem { id, ..cached_item() }).collect();
+        state.list.apply_visible_len(state.records.len());
+        platform_window::set_pos(hwnd, null_mut(), -16000, -16000, 480, 590, SWP_NOACTIVATE | SWP_NOZORDER);
+        platform_window::show_no_activate(hwnd);
+        repaint_main_window(hwnd, false);
+        super::main_renderer::paint_main_window(hwnd);
+        handle_mouse_wheel(hwnd, -120);
+        let one_notch = state.scroll_y;
+        assert!(one_notch > 0);
+        state.scroll_y = 0;
+        let mut samples = Vec::new();
+        for _ in 0..120 {
+            let start = Instant::now();
+            handle_mouse_wheel(hwnd, -1);
+            let mut area = std::mem::zeroed();
+            if windows_sys::Win32::Graphics::Gdi::GetUpdateRect(hwnd, &mut area, 0) != 0 {
+                super::main_renderer::paint_main_window(hwnd);
+                samples.push(start.elapsed().as_micros());
+            }
+        }
+        samples.sort_unstable();
+        eprintln!("precision wheel pixels={} paints={} p50_us={} p95_us={}",
+            state.scroll_y, samples.len(), samples[samples.len()/2], samples[samples.len()*95/100]);
+        assert_eq!(state.scroll_y, one_notch);
+        handle_mouse_wheel(hwnd, 0);
+        assert_eq!(state.scroll_y, one_notch);
+        handle_mouse_wheel(hwnd, -240);
+        assert_eq!(state.scroll_y, one_notch * 3);
+        let mut area = std::mem::zeroed();
+        assert_ne!(windows_sys::Win32::Graphics::Gdi::GetUpdateRect(hwnd, &mut area, 0), 0);
+        assert!(area.top >= state.layout().list_y);
+        super::main_renderer::paint_main_window(hwnd);
+        let partial = state.paint_buffer.snapshot_rgba(480, 590).unwrap();
+        repaint_main_window(hwnd, false);
+        super::main_renderer::paint_main_window(hwnd);
+        let full = state.paint_buffer.snapshot_rgba(480, 590).unwrap();
+        assert!(partial == full, "scroll redraw differs from a full repaint");
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 #[ignore = "Isolated profile; paints an off-screen native fixture and measures resize cache reuse and hidden release"]
 fn resize_paint_cache_reuses_resources_and_releases_while_peer_is_visible() {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess,GetGuiResources,GR_GDIOBJECTS};
@@ -756,6 +870,7 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         unsafe {
+            self.main_state.tray_worker.take();
             cancel_queued_paste_attempt(self.main, &mut self.main_state);
             cancel_queued_paste_attempt(self.quick, &mut self._quick_state);
             vv_finish_paste(&mut self.main_state);

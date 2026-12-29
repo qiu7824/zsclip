@@ -20,7 +20,7 @@ It combines clipboard history, phrases, grouping, VV quick paste, drag-out expor
 - [Lanzou downloads](https://www.ilanzou.com/s/PyjrO6mP) · [GitHub releases](https://github.com/qiu7824/zsclip/releases/latest)
 - On Windows, leave the update source blank to check and download from Lanzou first, with GitHub as a fallback. [Update channels](docs/update-channels.md)
 - The QQ Input Method bridge APK is included on the same release page. Its internal bridge version is `8.7.15-zsclip.8`; the ZSClip version in the asset name identifies the accompanying desktop release. [Connection guide](docs/q-input-sync.md)
-- [1.0.15 release notes](docs/releases/1.0.15.md)
+- [1.0.16 release notes](docs/releases/1.0.16.md)
 
 Windows provides installers and portable packages; macOS provides Apple Silicon and Intel DMGs; Linux provides an x86_64 DEB and archive. Linux global shortcuts and VV target X11. macOS requires Accessibility and Input Monitoring permissions. Super Mail Merge, the WPS task pane, and image stickers use Windows integration. See [native host verification](docs/native-host-verification.md) for platform verification scope.
 
